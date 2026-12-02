@@ -1,0 +1,151 @@
+{
+  "manifestVersion": 1,
+  "sources": [
+    {
+      "id": "mcp-spec-2025-11-25",
+      "scope": "core",
+      "publisher": "Model Context Protocol",
+      "title": "MCP Specification 2025-11-25",
+      "url": "https://modelcontextprotocol.io/specification/2025-11-25",
+      "pinnedVersion": "2025-11-25",
+      "claims": [
+        { "id": "core-spec-requirements", "text": "Use this versioned specification for core protocol requirements.", "sourceIds": ["mcp-spec-2025-11-25"] },
+        { "id": "core-spec-keywords", "text": "Treat protocol keywords in the specification as normative.", "sourceIds": ["mcp-spec-2025-11-25"] }
+      ]
+    },
+    {
+      "id": "mcp-schema-2025-11-25",
+      "scope": "core",
+      "publisher": "Model Context Protocol",
+      "title": "MCP TypeScript schema",
+      "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/blob/93671a3f2bac3bc11b0eb6327c2d029e272b2871/schema/2025-11-25/schema.ts",
+      "pinnedVersion": "commit:93671a3f2bac3bc11b0eb6327c2d029e272b2871",
+      "claims": [
+        { "id": "core-schema-wire-shapes", "text": "Use the versioned schema to verify message and capability shapes.", "sourceIds": ["mcp-schema-2025-11-25"] },
+        { "id": "core-schema-not-sdk", "text": "Do not infer wire types from SDK convenience APIs.", "sourceIds": ["mcp-schema-2025-11-25"] }
+      ]
+    },
+    {
+      "id": "mcp-apps-migration",
+      "scope": "extension",
+      "publisher": "Model Context Protocol",
+      "title": "MCP Apps Specification 2026-01-26",
+      "url": "https://github.com/modelcontextprotocol/ext-apps/blob/298e884ec3f02daba085acdb02042d73bd00b355/specification/2026-01-26/apps.mdx",
+      "pinnedVersion": "2026-01-26@298e884ec3f02daba085acdb02042d73bd00b355",
+      "claims": [
+        { "id": "apps-spec-metadata-bridge", "text": "Use this stable extension specification for MCP Apps metadata and bridge behavior.", "sourceIds": ["mcp-apps-migration"] },
+        { "id": "apps-spec-extension-scope", "text": "Treat MCP Apps as an extension rather than a core MCP requirement.", "sourceIds": ["mcp-apps-migration"] }
+      ]
+    },
+    {
+      "id": "cloudflare-remote-mcp-server",
+      "scope": "vendor-specific",
+      "publisher": "Cloudflare",
+      "title": "Build a Remote MCP server",
+      "url": "https://developers.cloudflare.com/agents/model-context-protocol/guides/remote-mcp-server/",
+      "pinnedVersion": "accessed-2026-07-15",
+      "contentSha256": "bbd6410dc2ebf40fbb210f2f790a10edffc23b448ab97461a8804afc1733d0ef",
+      "retrievedAt": "2026-07-15T10:09:00Z",
+      "claims": [
+        { "id": "cloudflare-remote-streamable-http", "text": "Use this guide for Cloudflare Workers deployment choices and Streamable HTTP setup.", "sourceIds": ["cloudflare-remote-mcp-server"] },
+        { "id": "cloudflare-remote-server-choice", "text": "Choose Cloudflare server helpers according to whether stateful sessions are required.", "sourceIds": ["cloudflare-remote-mcp-server"] }
+      ]
+    },
+    {
+      "id": "cloudflare-oauth-client",
+      "scope": "vendor-specific",
+      "publisher": "Cloudflare",
+      "title": "Handle OAuth with MCP servers",
+      "url": "https://developers.cloudflare.com/agents/model-context-protocol/guides/oauth-mcp-client/",
+      "pinnedVersion": "accessed-2026-07-16",
+      "contentSha256": "ad56e985f2be893c94846572d7ecb678d982e15f5743bd126fac6349d90548ca",
+      "retrievedAt": "2026-07-16T08:41:52Z",
+      "claims": [
+        { "id": "cloudflare-oauth-client-guide", "text": "Use this guide when a Cloudflare MCP client connects to a protected server.", "sourceIds": ["cloudflare-oauth-client"] },
+        { "id": "cloudflare-oauth-client-boundary", "text": "Keep OAuth client behavior separate from resource-server authorization rules.", "sourceIds": ["cloudflare-oauth-client"] }
+      ]
+    },
+    {
+      "id": "cloudflare-mcp-authorization",
+      "scope": "vendor-specific",
+      "publisher": "Cloudflare",
+      "title": "Authorization",
+      "url": "https://developers.cloudflare.com/agents/model-context-protocol/authorization/",
+      "pinnedVersion": "accessed-2026-07-15",
+      "contentSha256": "52dfb226d5cad73dfe073a767dfb8f9f448de93d4200f1163d2d8b79e366beba",
+      "retrievedAt": "2026-07-15T11:28:18Z",
+      "claims": [
+        { "id": "cloudflare-mcp-authorization-provider", "text": "Use this guide when a Worker needs to act as an OAuth 2.1 authorization provider for an MCP server.", "sourceIds": ["cloudflare-mcp-authorization"] },
+        { "id": "cloudflare-mcp-authorization-scopes", "text": "Issue MCP tokens from the Worker and enforce scoped permissions in tool handlers; do not pass third-party identity tokens to MCP clients.", "sourceIds": ["cloudflare-mcp-authorization"] }
+      ]
+    },
+    {
+      "id": "cloudflare-code-mode",
+      "scope": "vendor-specific",
+      "publisher": "Cloudflare",
+      "title": "Code Mode",
+      "url": "https://developers.cloudflare.com/agents/tools/codemode/",
+      "pinnedVersion": "accessed-2026-07-15",
+      "contentSha256": "666acf1b23054eaa0eeca0965eb449d65ccaf57701b7590bb8cfb8dd00286f1e",
+      "retrievedAt": "2026-07-15T10:09:00Z",
+      "claims": [
+        { "id": "cloudflare-code-mode-use", "text": "Use Code Mode when model-authored code is the intended compact interface for tool discovery and composition.", "sourceIds": ["cloudflare-code-mode"] },
+        { "id": "cloudflare-code-mode-boundary", "text": "Do not present Code Mode as a core MCP feature.", "sourceIds": ["cloudflare-code-mode"] }
+      ]
+    },
+    {
+      "id": "openai-mcp-apps-compatibility",
+      "scope": "vendor-specific",
+      "publisher": "OpenAI",
+      "title": "MCP Apps compatibility in ChatGPT",
+      "url": "https://developers.openai.com/apps-sdk/mcp-apps-in-chatgpt/",
+      "pinnedVersion": "accessed-2026-07-16",
+      "contentSha256": "35f553926c7bc211f0b49fabaefc7e8c6ab12d9c3de1f95a2519d3661553235c",
+      "retrievedAt": "2026-07-16T08:41:52Z",
+      "claims": [
+        { "id": "openai-mcp-apps-compatibility", "text": "ChatGPT supports MCP Apps and preserves Apps SDK compatibility.", "sourceIds": ["openai-mcp-apps-compatibility"] },
+        { "id": "openai-extension-fallback", "text": "Feature-detect OpenAI-specific extensions and provide a standard-host fallback.", "sourceIds": ["openai-mcp-apps-compatibility"] }
+      ]
+    },
+    {
+      "id": "cursor-mcp-install-links",
+      "scope": "vendor-specific",
+      "publisher": "Cursor",
+      "title": "MCP Install Links",
+      "url": "https://cursor.com/docs/mcp/install-links",
+      "pinnedVersion": "accessed-2026-10-22",
+      "contentSha256": "426de167d81dae9474ded2f6a2a8156070641ecd32e041130284eae56e4742af",
+      "retrievedAt": "2026-10-22T10:57:11Z",
+      "claims": [
+        { "id": "cursor-install-deeplink", "text": "Cursor installs an MCP server from a cursor:// deeplink whose query carries the server name and a base64-encoded JSON server configuration.", "sourceIds": ["cursor-mcp-install-links"] }
+      ]
+    },
+    {
+      "id": "vscode-mcp-install-url",
+      "scope": "vendor-specific",
+      "publisher": "Microsoft",
+      "title": "MCP developer guide for VS Code",
+      "url": "https://code.visualstudio.com/api/extension-guides/ai/mcp",
+      "pinnedVersion": "accessed-2026-10-22",
+      "contentSha256": "7a4ad06005e83577cf701524d984ddeba98ef0014b79137bd3d9169e54824292",
+      "retrievedAt": "2026-10-22T10:57:11Z",
+      "claims": [
+        { "id": "vscode-install-url", "text": "VS Code installs an MCP server from a vscode:mcp/install URL whose query is the URL-encoded JSON server configuration including its name.", "sourceIds": ["vscode-mcp-install-url"] }
+      ]
+    },
+    {
+      "id": "claude-code-mcp",
+      "scope": "vendor-specific",
+      "publisher": "Anthropic",
+      "title": "Connect Claude Code to tools via MCP",
+      "url": "https://code.claude.com/docs/en/mcp",
+      "pinnedVersion": "accessed-2026-10-22",
+      "contentSha256": "9a42e98f81001adbefcf19d03fc40d591ffe55ba7c83b5a764ea725b403af766",
+      "retrievedAt": "2026-10-22T10:57:11Z",
+      "claims": [
+        { "id": "claude-code-add-http", "text": "Claude Code adds a remote server with claude mcp add --transport http followed by a name and the URL.", "sourceIds": ["claude-code-mcp"] },
+        { "id": "claude-code-prompt-commands", "text": "Claude Code exposes MCP prompts as slash commands named after the configured server name and the prompt name.", "sourceIds": ["claude-code-mcp"] }
+      ]
+    }
+  ]
+}

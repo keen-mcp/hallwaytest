@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>iOS SDK setup – Hallway Test</title>
+  <meta name="description" content="Як підключити Hallway Test SDK до iOS-застосунку на React Native і записати перший тест." />
+  <meta name="theme-color" content="#F3F8FF" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon/icon-32.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/favicon/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
+  <style>
+    /* The same tokens as /docs and the customer hub. */
+    :root {
+      --ground: #f3f8ff;
+      --surface: #ffffff;
+      --surface-soft: #f2f8ff;
+      --ink: #12233d;
+      --ink-dim: #4a5a72;
+      --ink-faint: #6f7d92;
+      --line: #dbe5f3;
+      --accent: #d6262c;
+      --accent-dim: rgba(214, 38, 44, 0.12);
+      --code-bg: #eef4fd;
+      --warn: #9a5b00;
+      --warn-bg: #fbf0dc;
+      --info: #2457c5;
+      --info-bg: #e7eefc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--ground);
+      color: var(--ink);
+      font: 400 16px/1.6 Inter, system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--info); text-underline-offset: 2px; }
+    b, strong { font-weight: 600; }
+    h1, h2 { font-family: "Fira Sans", Inter, sans-serif; font-weight: 600; line-height: 1.25; margin: 0; }
+    code, pre { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.875em; }
+    code { background: var(--code-bg); border-radius: 4px; padding: 0.1em 0.35em; overflow-wrap: anywhere; }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(243, 248, 255, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--line);
+    }
+    .topbar-inner { max-width: 840px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--ink); }
+    .brand img { width: 32px; height: 32px; border-radius: 6px; }
+    .brand span { font: 600 17px/1 "Fira Sans", sans-serif; }
+    .brand small { color: var(--ink-faint); font: 500 14px/1 Inter, sans-serif; margin-left: 4px; }
+    .topbar a.app { font-weight: 500; font-size: 14px; color: var(--ink); text-decoration: none; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); white-space: nowrap; }
+    .topbar a.app:hover { border-color: var(--ink-faint); }
+
+    main { max-width: 840px; margin: 0 auto; padding: 40px 24px 96px; }
+    .hero .kicker { display: inline-flex; align-items: center; gap: 8px; font: 500 12px/1 "JetBrains Mono", monospace; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-dim); }
+    .hero .kicker::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
+    .hero h1 { margin-top: 14px; font-size: 40px; letter-spacing: -0.01em; }
+    .hero p { color: var(--ink-dim); font-size: 18px; max-width: 680px; margin: 16px 0 0; }
+
+    section.step { margin-top: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px 22px 72px; position: relative; }
+    section.step:first-of-type { margin-top: 36px; }
+    section.step > h2 { font-size: 19px; margin-bottom: 8px; }
+    section.step > .n {
+      position: absolute; left: 24px; top: 21px;
+      width: 30px; height: 30px; border-radius: 50%; background: var(--ink); color: var(--ground);
+      font: 600 14px/30px "Fira Sans", sans-serif; text-align: center;
+    }
+    section.plain { margin-top: 48px; }
+    section.plain > h2 { font-size: 24px; margin-bottom: 12px; }
+    section p, section li { color: var(--ink-dim); }
+    section b, section strong { color: var(--ink); }
+    p { margin: 8px 0; }
+    ul, ol { padding-left: 22px; margin: 8px 0; }
+    li { margin: 6px 0; }
+    li::marker { color: var(--ink-faint); }
+
+    .code { margin: 12px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); overflow: hidden; }
+    .code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 6px 14px; border-bottom: 1px solid var(--line); }
+    .code-head span { font: 500 12px/1 "JetBrains Mono", monospace; color: var(--ink-faint); }
+    .code pre { margin: 0; padding: 14px 16px; overflow-x: auto; color: var(--ink); line-height: 1.55; }
+    .code pre code { background: none; padding: 0; white-space: pre; overflow-wrap: normal; font-size: 13.5px; }
+    button.copy { font: 500 13px/1 Inter, sans-serif; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+    button.copy:hover { border-color: var(--ink-faint); }
+
+    .tabs { display: inline-flex; gap: 4px; margin: 4px 0 8px; padding: 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-soft); }
+    .tabs button { font: 500 14px/1 Inter, sans-serif; padding: 8px 14px; border-radius: 999px; border: 0; background: none; color: var(--ink-dim); cursor: pointer; }
+    .tabs button[aria-selected="true"] { background: var(--accent); color: #fff; }
+    [hidden] { display: none !important; }
+
+    .callout { margin-top: 14px; padding: 12px 16px; border-radius: 10px; background: var(--info-bg); color: var(--ink); font-size: 15px; }
+    .callout.warn { background: var(--warn-bg); }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+    table { width: 100%; border-collapse: collapse; font-size: 15px; }
+    th, td { text-align: left; vertical-align: top; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+    th { width: 36%; font-weight: 600; color: var(--ink); }
+    td { color: var(--ink-dim); }
+    tr:last-child th, tr:last-child td { border-bottom: 0; }
+
+    footer { margin-top: 72px; padding-top: 24px; border-top: 1px solid var(--line); color: var(--ink-faint); font-size: 14px; }
+
+    @media (max-width: 640px) {
+      .topbar-inner { padding: 12px 16px; }
+      .brand small { display: none; }
+      main { padding: 28px 16px 72px; }
+      .hero h1 { font-size: 30px; }
+      .hero p { font-size: 16px; }
+      section.step { padding: 18px 16px 18px 58px; }
+      section.step > .n { left: 16px; top: 17px; }
+      th, td { display: block; width: 100%; }
+      th { padding-bottom: 2px; border-bottom: 0; }
+      td { padding-top: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/app">
+        <img src="/brand/icon.png" alt="" width="32" height="32" />
+        <span>Hallway Test <small>iOS setup</small></span>
+      </a>
+      <a class="app" href="/app?view=apps">Mobile apps</a>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="kicker">Hallway Test SDK · iOS</div>
+      <h1>Як підключити SDK до iOS-застосунку на React Native</h1>
+      <p>Після встановлення в застосунку з'явиться кнопка <b>● Rec</b>. Вона записує екран, голос, дотики, мережеві запити й помилки під час тесту, а запис потім завантажується в <a href="/app">кабінет Hallway Test</a>.</p>
+    </div>
+
+    <section class="step">
+      <span class="n">0</span>
+      <h2>Що потрібно мати під рукою</h2>
+      <ul>
+        <li>файл пакета <code>hallwaytest-react-native-0.1.0.tgz</code>: його надсилаємо ми;</li>
+        <li>ключ застосунку (<code>appKey</code>), рядок на кшталт <code>ht_live_…</code>. Створіть його в кабінеті на сторінці <a href="/app?view=apps">Mobile apps</a>.</li>
+      </ul>
+      <p>Якщо файлу пакета немає, напишіть тому, хто надіслав вам це посилання.</p>
+    </section>
+
+    <section class="step">
+      <span class="n">1</span>
+      <h2>Що потрібно</h2>
+      <ul>
+        <li><b>Mac з Xcode</b>. Без Xcode iOS-застосунок на телефон не встановиш.</li>
+        <li>Проєкт застосунку на <b>React Native 0.79 або новіший</b> з New Architecture (у RN 0.76+ вона ввімкнена за замовчуванням). Expo-проєкт: <b>SDK 53 або новіший</b>, з development build (Expo Go не підходить).</li>
+        <li><b>iPhone з iOS 15.1 або новішою</b> і кабель до Mac.</li>
+        <li>Apple ID у Xcode: <b>Xcode → Settings → Accounts</b>. Підійде й безкоштовний.</li>
+        <li>Wi-Fi, у якій одночасно Mac і iPhone (див. крок 5).</li>
+      </ul>
+    </section>
+
+    <section class="step">
+      <span class="n">2</span>
+      <h2>Встановити пакет</h2>
+      <p>Покладіть файл <code>hallwaytest-react-native-0.1.0.tgz</code> у корінь проєкту, тобто в папку з <code>package.json</code>. Потім у терміналі в цій папці:</p>
+      <div class="code" data-label="Terminal"><pre><code>npm install ./hallwaytest-react-native-0.1.0.tgz</code></pre></div>
+      <p>Якщо проєкт на yarn: <code>yarn add ./hallwaytest-react-native-0.1.0.tgz</code>.</p>
+    </section>
+
+    <section class="step">
+      <span class="n">3</span>
+      <h2>Підготувати iOS-проєкт</h2>
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected="true" data-tab="expo">Expo</button>
+        <button role="tab" aria-selected="false" data-tab="bare">Без Expo</button>
+      </div>
+      <div data-panel="expo">
+        <p>У <code>app.json</code> додайте плагін у <code>plugins</code>:</p>
+        <div class="code" data-label="app.json"><pre><code>{
+  "expo": {
+    "plugins": ["@hallwaytest/react-native"]
+  }
+}</code></pre></div>
+        <p>Потім:</p>
+        <div class="code" data-label="Terminal"><pre><code>npx expo prebuild -p ios</code></pre></div>
+        <p>Плагін сам додасть текст дозволу на мікрофон.</p>
+      </div>
+      <div data-panel="bare" hidden>
+        <div class="code" data-label="Terminal"><pre><code>cd ios &amp;&amp; pod install &amp;&amp; cd ..</code></pre></div>
+        <p>У <code>ios/&lt;НазваЗастосунку&gt;/Info.plist</code> додайте текст дозволу на мікрофон (наприклад, відкривши файл у Xcode):</p>
+        <div class="code" data-label="Info.plist"><pre><code>&lt;key&gt;NSMicrophoneUsageDescription&lt;/key&gt;
+&lt;string&gt;Під час тесту записується голос, щоб ваші коментарі було чутно.&lt;/string&gt;</code></pre></div>
+      </div>
+    </section>
+
+    <section class="step">
+      <span class="n">4</span>
+      <h2>Додати SDK у код</h2>
+      <p>У головному файлі застосунку (<code>App.tsx</code>, а для expo-router це <code>app/_layout.tsx</code>). Замість <code>ВАШ_КЛЮЧ</code> вставте ключ зі сторінки <a href="/app?view=apps">Mobile apps</a>:</p>
+      <div class="code" data-label="App.tsx"><pre><code>import { HallwayTest, HallwayTestButton, HallwayTestProvider } from '@hallwaytest/react-native';
+
+HallwayTest.configure({
+  endpoint: '<span data-origin>https://mcp.hallwaytest.ai</span>',
+  appKey: 'ВАШ_КЛЮЧ',
+});
+
+export default function App() {
+  return (
+    &lt;HallwayTestProvider&gt;
+      {/* ваш застосунок, як і раніше */}
+      &lt;HallwayTestButton /&gt;
+    &lt;/HallwayTestProvider&gt;
+  );
+}</code></pre></div>
+      <p><code>HallwayTest.configure(...)</code> має стояти <b>поза</b> компонентом, на рівні файлу, щоб виконатися один раз при старті.</p>
+    </section>
+
+    <section class="step">
+      <span class="n">5</span>
+      <h2>Встановити застосунок на iPhone</h2>
+      <ol>
+        <li>Підключіть iPhone кабелем і розблокуйте його. На питання «Довіряти цьому комп'ютеру?» натисніть <b>Довіряти</b>.</li>
+        <li>На iPhone увімкніть <b>Developer Mode</b>: Settings → Privacy &amp; Security → Developer Mode, телефон перезавантажиться. Пункт з'являється після першого підключення до Xcode.</li>
+        <li>Зберіть і запустіть застосунок:
+          <ul>
+            <li>Expo: <code>npx expo run:ios --device</code> і виберіть свій iPhone зі списку;</li>
+            <li>без Expo: відкрийте <code>ios/&lt;НазваЗастосунку&gt;.xcworkspace</code> у Xcode (саме <code>.xcworkspace</code>). Угорі виберіть iPhone, у <b>Signing &amp; Capabilities</b> виберіть свою команду (Team) і натисніть ▶ Run.</li>
+          </ul>
+        </li>
+        <li>Якщо iPhone пише «Untrusted Developer»: Settings → General → VPN &amp; Device Management → ваш Apple ID → <b>Trust</b>.</li>
+      </ol>
+      <div class="callout"><b>Важливо:</b> це debug-збірка. Під час тесту на Mac має бути запущений Metro (Expo запускає його сам, Xcode відкриває вікно терміналу), а iPhone має бути в тій самій Wi-Fi. Самі записи йдуть в інтернет напряму, Mac для них не потрібен.</div>
+    </section>
+
+    <section class="step">
+      <span class="n">6</span>
+      <h2>Записати тест</h2>
+      <ol>
+        <li>Натисніть <b>● Rec</b> у застосунку.</li>
+        <li>Дозвольте мікрофон (iOS спитає лише перший раз).</li>
+        <li>На запит <b>«Allow screen recording in …?»</b> дозвольте запис (кнопка на кшталт <b>Record Screen</b>). iOS питає це на кожному старті запису.</li>
+        <li>Користуйтесь застосунком як звичайно. Кнопка дозволяє поставити паузу.</li>
+        <li>Натисніть <b>■</b>. Запис завантажиться сам, кнопка показує прогрес. Якщо зникне інтернет, завантаження продовжиться пізніше, навіть після закриття застосунку.</li>
+      </ol>
+      <p>Записується тільки екран вашого застосунку. Поля паролів не записуються.</p>
+    </section>
+
+    <section class="plain">
+      <h2>Якщо щось не так</h2>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><th>Кнопки ● Rec немає</th><td>Застосунок не перезібраний після встановлення пакета (повторіть кроки 3 і 5); або це Release-збірка чи TestFlight, де SDK вимкнений навмисно (див. нижче); або Expo Go замість development build.</td></tr>
+            <tr><th>Збірка падає на <code>pod install</code> або з помилкою про HallwayTest</th><td>Перевірте, що React Native 0.79+ і New Architecture увімкнена, і ще раз виконайте <code>cd ios &amp;&amp; pod install</code>.</td></tr>
+            <tr><th>Запис не з'являється в кабінеті</th><td>Перевірте інтернет на телефоні й чи правильно скопійовані <code>endpoint</code> і <code>appKey</code>. Зачекайте хвилину: велике відео вантажиться частинами.</td></tr>
+            <tr><th>У записі немає звуку</th><td>Мікрофон заборонено: Settings → &lt;Застосунок&gt; → Microphone.</td></tr>
+            <tr><th>У записі немає відео</th><td>Запис екрана не дозволили на запит «Allow screen recording». На Simulator відео не пишеться ніколи, потрібен справжній iPhone.</td></tr>
+            <tr><th>При струсі відкривається меню розробника</th><td>Це меню самого React Native у debug-збірці, на SDK не впливає.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="plain">
+      <h2>Збірка без Mac поруч <small style="color: var(--ink-faint); font: 500 15px Inter, sans-serif;">необов'язково</small></h2>
+      <p>Щоб тестувальник користувався застосунком без запущеного Metro, наприклад через TestFlight, потрібна Release-збірка з увімкненим SDK. За замовчуванням SDK вмикається лише в Debug. Створіть у корені проєкту файл <code>react-native.config.js</code>:</p>
+      <div class="code" data-label="react-native.config.js"><pre><code>module.exports = {
+  dependencies: {
+    '@hallwaytest/react-native': { platforms: { ios: { configurations: ['Debug', 'Release'] } } },
+  },
+};</code></pre></div>
+      <p>і знову виконайте <code>cd ios &amp;&amp; pod install</code>.</p>
+      <div class="callout warn">Така збірка <b>не для App Store</b>: перед публікацією приберіть <code>'Release'</code> зі списку. Цей шлях ще не перевірений на iPhone, тож якщо щось не спрацює, напишіть нам.</div>
+    </section>
+
+    <footer>Hallway Test SDK 0.1.0 · Ключі застосунків і записи: <a href="/app?view=apps">Mobile apps</a></footer>
+  </main>
+
+  <script>
+    // Addresses follow the host this page is served from.
+    const origin = location.origin;
+    if (/^https?:/.test(origin)) {
+      document.querySelectorAll('[data-origin]').forEach((el) => { el.textContent = origin; });
+    }
+    document.querySelectorAll('.tabs [data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tabs = btn.parentElement;
+        tabs.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+        tabs.parentElement.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== btn.dataset.tab; });
+      });
+    });
+    // Each code block gets a header with its file name and a copy button.
+    document.querySelectorAll('.code').forEach((box) => {
+      const head = document.createElement('div');
+      head.className = 'code-head';
+      const label = document.createElement('span');
+      label.textContent = box.dataset.label || '';
+      const b = document.createElement('button');
+      b.className = 'copy';
+      b.type = 'button';
+      b.textContent = 'Копіювати';
+      b.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(box.querySelector('code').innerText);
+          b.textContent = 'Скопійовано';
+        } catch {
+          b.textContent = 'Не вдалося';
+        }
+        setTimeout(() => { b.textContent = 'Копіювати'; }, 1500);
+      });
+      head.append(label, b);
+      box.prepend(head);
+    });
+  </script>
+</body>
+</html>

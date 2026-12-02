@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MCP Documentation – Hallway Test</title>
+  <meta name="description" content="How to connect the Hallway Test MCP server, run usability tests with real people, and the full tool reference." />
+  <meta name="theme-color" content="#F3F8FF" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon/icon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon/icon-16.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/favicon/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
+  <style>
+    :root {
+      --ground: #f3f8ff;
+      --surface: #ffffff;
+      --surface-soft: #f2f8ff;
+      --ink: #12233d;
+      --ink-dim: #4a5a72;
+      --ink-faint: #6f7d92;
+      --line: #dbe5f3;
+      --accent: #d6262c;
+      --code-bg: #eef4fd;
+      --ok: #1f7a4d;
+      --ok-bg: #e6f4ec;
+      --warn: #9a5b00;
+      --warn-bg: #fbf0dc;
+      --danger: #b3181d;
+      --danger-bg: #fbe7e7;
+      --info: #2457c5;
+      --info-bg: #e7eefc;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--ground);
+      color: var(--ink);
+      font: 400 16px/1.6 Inter, system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--info); text-underline-offset: 2px; }
+    h1, h2, h3 { font-family: "Fira Sans", Inter, sans-serif; font-weight: 600; line-height: 1.25; margin: 0; }
+    code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.875em; }
+    code { background: var(--code-bg); border-radius: 4px; padding: 0.1em 0.35em; }
+    pre { margin: 0; }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(243, 248, 255, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--line);
+    }
+    .topbar-inner {
+      max-width: 1120px; margin: 0 auto; padding: 14px 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--ink); }
+    .brand img { width: 32px; height: 32px; border-radius: 6px; }
+    .brand span { font: 600 17px/1 "Fira Sans", sans-serif; }
+    .brand small { color: var(--ink-faint); font: 500 14px/1 Inter, sans-serif; margin-left: 4px; }
+    .topbar a.app { font-weight: 500; font-size: 14px; color: var(--ink); text-decoration: none; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+    .topbar a.app:hover { border-color: var(--ink-faint); }
+
+    .layout { max-width: 1120px; margin: 0 auto; padding: 0 24px; display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 48px; }
+    nav.toc { position: sticky; top: 76px; align-self: start; padding: 40px 0; font-size: 14px; }
+    nav.toc p { margin: 0 0 8px; font-weight: 600; color: var(--ink-faint); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+    nav.toc a { display: block; color: var(--ink-dim); text-decoration: none; padding: 4px 0; }
+    nav.toc a:hover { color: var(--ink); }
+    nav.toc a.sub { padding-left: 12px; font-family: "JetBrains Mono", monospace; font-size: 12px; }
+    main { padding: 40px 0 96px; min-width: 0; }
+
+    .hero h1 { font-size: 40px; letter-spacing: -0.01em; }
+    .hero p { color: var(--ink-dim); font-size: 18px; max-width: 680px; margin: 16px 0 0; }
+    section { margin-top: 56px; scroll-margin-top: 80px; }
+    section > h2 { font-size: 26px; margin-bottom: 16px; }
+    section > p, section > ul, section > ol { color: var(--ink-dim); max-width: 720px; }
+    h3 { font-size: 18px; margin: 28px 0 10px; }
+
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px; }
+    .endpoint { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+    .endpoint .label { font-size: 13px; font-weight: 600; color: var(--ink-faint); text-transform: uppercase; letter-spacing: 0.06em; }
+    .endpoint code { font-size: 15px; padding: 8px 12px; background: var(--code-bg); flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+    button.copy {
+      font: 500 14px/1 Inter, sans-serif; color: var(--ink); background: var(--surface);
+      border: 1px solid var(--line); border-radius: 8px; padding: 9px 14px; cursor: pointer;
+    }
+    button.copy:hover { border-color: var(--ink-faint); }
+
+    dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; margin: 20px 0 0; font-size: 15px; }
+    dl.facts dt { color: var(--ink-faint); font-weight: 500; }
+    dl.facts dd { margin: 0; }
+
+    ol.steps { list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 12px; max-width: none; counter-reset: step; }
+    ol.steps li { counter-increment: step; position: relative; padding: 18px 20px 18px 64px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; color: var(--ink); }
+    ol.steps li::before {
+      content: counter(step); position: absolute; left: 20px; top: 18px;
+      width: 28px; height: 28px; border-radius: 50%; background: var(--ink); color: var(--ground);
+      font: 600 14px/28px "Fira Sans", sans-serif; text-align: center;
+    }
+    ol.steps strong { display: block; font-family: "Fira Sans", sans-serif; font-weight: 600; margin-bottom: 2px; }
+    ol.steps p { margin: 0; color: var(--ink-dim); }
+    .prompt { display: block; margin-top: 10px; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--surface-soft); border-radius: 0 8px 8px 0; color: var(--ink); font-style: italic; }
+
+    .callout { margin-top: 20px; padding: 14px 18px; border-radius: 10px; background: var(--info-bg); color: var(--ink); font-size: 15px; max-width: 720px; }
+    .callout.warn { background: var(--warn-bg); }
+
+    .table-wrap { overflow-x: auto; margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 10px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { font-weight: 600; color: var(--ink-faint); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; background: var(--surface-soft); }
+    tr:last-child td { border-bottom: 0; }
+    td code { white-space: nowrap; }
+
+    .tool { margin-top: 20px; scroll-margin-top: 80px; }
+    .tool-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .tool-head h3 { margin: 0; font-family: "JetBrains Mono", monospace; font-size: 16px; font-weight: 500; overflow-wrap: anywhere; }
+    .tool-head .title { color: var(--ink-faint); font-size: 14px; margin-top: 2px; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; }
+    .badge { font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+    .badge.read { background: var(--ok-bg); color: var(--ok); }
+    .badge.write { background: var(--danger-bg); color: var(--danger); }
+    .badge.neutral { background: var(--code-bg); color: var(--ink-dim); }
+    .tool > p { color: var(--ink-dim); margin: 12px 0 0; }
+    .tool .table-wrap { margin-top: 14px; }
+    .tool .none { margin-top: 12px; font-size: 14px; color: var(--ink-faint); }
+    .group-label { margin: 36px 0 0; font: 600 13px/1 Inter, sans-serif; color: var(--ink-faint); text-transform: uppercase; letter-spacing: 0.06em; }
+
+    footer { margin-top: 72px; padding-top: 24px; border-top: 1px solid var(--line); color: var(--ink-faint); font-size: 14px; }
+
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; gap: 0; padding: 0 16px; }
+      nav.toc { display: none; }
+      .topbar-inner { padding: 12px 16px; }
+      .hero h1 { font-size: 30px; }
+      .hero p { font-size: 16px; }
+      ol.steps li { padding-left: 56px; }
+      ol.steps li::before { left: 16px; }
+      dl.facts { grid-template-columns: 1fr; gap: 2px; }
+      dl.facts dd { margin-bottom: 10px; }
+      .card { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/docs">
+        <img src="/brand/icon.png" alt="" width="32" height="32" />
+        <span>Hallway Test <small>MCP docs</small></span>
+      </a>
+      <a class="app" href="/app">Open dashboard</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="toc" aria-label="On this page">
+      <p>On this page</p>
+      <a href="#overview">Overview</a>
+      <a href="#connect">Connect</a>
+      <a href="#workflow">How to use it</a>
+      <a href="#commands">Commands</a>
+      <a href="#credits">Credits</a>
+      <a href="#results">Reading the results</a>
+      <a href="#tools">Tool reference</a>
+      <a class="sub" href="#plan_usability_test_suite">plan_usability_test_suite</a>
+      <a class="sub" href="#create_usability_task">create_usability_task</a>
+      <a class="sub" href="#get_usability_result">get_usability_result</a>
+      <a class="sub" href="#wait_for_usability_result">wait_for_usability_result</a>
+      <a class="sub" href="#list_usability_tasks">list_usability_tasks</a>
+      <a class="sub" href="#cancel_test_run">cancel_test_run</a>
+      <a class="sub" href="#plan_jam_ux_audit">plan_jam_ux_audit</a>
+      <a class="sub" href="#jam_get_details">jam_get_details</a>
+      <a class="sub" href="#jam_get_user_events">jam_get_user_events</a>
+      <a class="sub" href="#jam_get_video_transcript">jam_get_video_transcript</a>
+      <a class="sub" href="#jam_get_frames">jam_get_frames</a>
+      <a class="sub" href="#jam_get_console_logs">jam_get_console_logs</a>
+      <a class="sub" href="#jam_get_network_requests">jam_get_network_requests</a>
+      <a class="sub" href="#setup_mobile_sdk">setup_mobile_sdk</a>
+      <a class="sub" href="#list_mobile_apps">list_mobile_apps</a>
+      <a class="sub" href="#mobile_get_details">mobile_get_details</a>
+      <a class="sub" href="#mobile_get_user_events">mobile_get_user_events</a>
+      <a class="sub" href="#mobile_get_video_transcript">mobile_get_video_transcript</a>
+      <a class="sub" href="#mobile_get_frames">mobile_get_frames</a>
+      <a class="sub" href="#mobile_get_errors">mobile_get_errors</a>
+      <a class="sub" href="#mobile_get_console_logs">mobile_get_console_logs</a>
+      <a class="sub" href="#mobile_get_network_requests">mobile_get_network_requests</a>
+    </nav>
+
+    <main>
+      <div class="hero">
+        <h1>Hallway Test MCP</h1>
+        <p>Run usability tests on your website or web app with real people, straight from your AI assistant. A real person completes the task while their screen is recorded, and your assistant turns the real video into UX findings with timestamps you can click.</p>
+      </div>
+
+      <section id="overview">
+        <h2>Overview</h2>
+        <p>The server gives your assistant everything it needs to run a full usability study:</p>
+        <ul>
+          <li><strong>Plan</strong> a set of realistic usability tasks for your product's most important flows.</li>
+          <li><strong>Send</strong> a task to a real human tester, who runs it on your live URL while the screen is recorded.</li>
+          <li><strong>Follow</strong> the session with a live status card until the recording is ready.</li>
+          <li><strong>Review</strong> the recording: clicks, typing, page changes, voice, video frames, console and network data.</li>
+          <li><strong>Report</strong> evidence-based fixes, each linked to the exact moment in the video.</li>
+        </ul>
+      </section>
+
+      <section id="connect">
+        <h2>Connect</h2>
+        <p>Hallway Test is a remote MCP server. Add it to any MCP client that supports remote servers with OAuth, such as Claude or ChatGPT. The <a href="/install">install page</a> has a one-step setup for Claude Code, Cursor, VS Code, Claude and ChatGPT.</p>
+        <div class="card">
+          <div class="endpoint">
+            <span class="label">Server URL</span>
+            <code id="server-url">https://mcp.hallwaytest.ai/mcp</code>
+            <button class="copy" type="button" data-copy="server-url">Copy</button>
+          </div>
+          <dl class="facts">
+            <dt>Transport</dt><dd>Streamable HTTP</dd>
+            <dt>Authentication</dt><dd>OAuth 2.1 with PKCE and dynamic client registration. You sign in with Google when you connect.</dd>
+            <dt>Access tokens</dt><dd>Valid for 1 hour and refreshed automatically by your client.</dd>
+          </dl>
+        </div>
+
+        <h3>Add it to your client</h3>
+        <ol class="steps">
+          <li><strong>Claude</strong><p>Open <em>Settings → Connectors</em>, choose <em>Add custom connector</em>, and paste the server URL.</p></li>
+          <li><strong>ChatGPT</strong><p>Turn on developer mode in <em>Settings → Apps</em>, create an app, and paste the server URL.</p></li>
+          <li><strong>Other MCP clients</strong><p>Add a remote (HTTP) server with the URL above. The client discovers the OAuth endpoints on its own.</p></li>
+          <li><strong>Sign in and approve</strong><p>Your client opens a Hallway Test sign-in page. Sign in with Google and approve the connection.</p></li>
+        </ol>
+
+        <h3>Permissions</h3>
+        <p>When you approve the connection, you grant these scopes:</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Scope</th><th>Allows</th></tr></thead>
+            <tbody>
+              <tr><td><code>tests:dispatch</code></td><td>Sending usability tasks to human testers. Each test uses credits.</td></tr>
+              <tr><td><code>runs:read</code></td><td>Checking the status and result of your test runs.</td></tr>
+              <tr><td><code>runs:cancel</code></td><td>Cancelling a test run you started.</td></tr>
+              <tr><td><code>jam:read</code></td><td>Reading the session recording: details, events, transcript, frames, console and network data.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="workflow">
+        <h2>How to use it</h2>
+        <p>You talk to your assistant in plain language; it picks the tools. A typical study has four steps.</p>
+        <ol class="steps">
+          <li>
+            <strong>Plan the test suite</strong>
+            <p>Ask for a usability test suite. The assistant studies your project and writes 5–10 tasks, ranked by how critical each flow is. Each task has a role, a situation, a goal and a clear point to stop. Planning never sends anything to a tester.</p>
+            <span class="prompt">“Create a usability test suite for the checkout and sign-up flows.”</span>
+          </li>
+          <li>
+            <strong>Send one task to a tester</strong>
+            <p>Name the task you want to run. If the flow needs a login on a site with closed registration, the assistant asks you for real test credentials first. Tasks are only sent when you explicitly ask, one task per request.</p>
+            <span class="prompt">“Send T2 to a tester on https://example.com.”</span>
+          </li>
+          <li>
+            <strong>Wait for the recording</strong>
+            <p>A real person needs time: tests usually take 15–30 minutes. The assistant tells you the task is running and hands the chat back to you. Ask for the status whenever you like; nothing is lost if you close the chat in between.</p>
+            <span class="prompt">“Check task status now.”</span>
+          </li>
+          <li>
+            <strong>Review the video and choose fixes</strong>
+            <p>When the recording arrives, the assistant reviews it and returns a short summary and a table of 3–6 proven fixes, each with a clickable timestamp. It does not change any code until you tell it which numbered fixes to implement.</p>
+            <span class="prompt">“Implement fixes 1 and 3.”</span>
+          </li>
+        </ol>
+        <div class="callout">You can also review a recording you already have. Paste its link together with the goal the person was trying to reach, and ask for a UX audit.</div>
+      </section>
+
+      <section id="commands">
+        <h2>Commands</h2>
+        <p>Clients that support MCP prompts show three ready-made commands, so you do not have to phrase a request. In Claude Code they appear in the <code>/</code> menu as <code>/mcp__hallwaytest__…</code>; in Claude they are listed under the connector.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Command</th><th>Arguments</th><th>What it does</th></tr></thead>
+            <tbody>
+              <tr><td><code>test-usability</code></td><td><code>target_url</code>, <code>focus</code> (both optional)</td><td>Studies your project and plans a test suite. Nothing is sent to a tester until you name a task.</td></tr>
+              <tr><td><code>audit-recording</code></td><td><code>recording</code> (a Jam link or a taskId), <code>goal</code> (optional)</td><td>Reviews a recording and returns the summary and numbered fixes.</td></tr>
+              <tr><td><code>check-status</code></td><td><code>task_id</code> (optional)</td><td>Shows one task, or all your recent tasks, and offers to review any recording that is ready.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="credits">
+        <h2>Credits</h2>
+        <p>Each usability test costs <strong>10 credits</strong>, taken when the task is sent. Planning, waiting, cancelling and reviewing recordings are free. If your balance is too low, no test is created and the assistant gives you a link to top up.</p>
+        <p>See your balance and test history in the <a href="/app">dashboard</a>. During the pilot, top-ups are arranged on a short call that you book from your profile.</p>
+      </section>
+
+      <section id="results">
+        <h2>Reading the results</h2>
+        <p>Findings are built from what the tester actually did, not from guesses:</p>
+        <ul>
+          <li>The <strong>event log</strong> (clicks, typing, page changes) is the main evidence. It shows hesitation, wrong turns and repeated clicks.</li>
+          <li>The tester's <strong>voice transcript</strong>, when they used a microphone, backs up moments of confusion.</li>
+          <li><strong>Video frames</strong> confirm what was on screen at a given moment.</li>
+          <li><strong>Console and network data</strong> only explain a technical cause behind friction the events already show.</li>
+        </ul>
+        <p>Every timestamp in the report is a link that opens the video at that moment. Timestamps marked approximate come from clicks, which the recording does not time exactly.</p>
+      </section>
+
+      <section id="tools">
+        <h2>Tool reference</h2>
+        <p>The server exposes 20 tools. You never need to call them by name; this reference shows what your assistant can do and what each tool accepts.</p>
+
+        <p class="group-label">Planning and testing</p>
+
+        <article class="tool card" id="plan_usability_test_suite">
+          <div class="tool-head">
+            <div><h3>plan_usability_test_suite</h3><div class="title">Plan Usability Test Suite</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Writes a Markdown usability test suite with 5–10 tasks covering the product's critical flows, sorted from Critical to Low. Each task contains Role, Situation, Goal, Stop when, Test data, and a note for the product team on why it matters. Planning ends the turn; nothing is sent to a tester.</p>
+          <p class="none">No parameters.</p>
+        </article>
+
+        <article class="tool card" id="create_usability_task">
+          <div class="tool-head">
+            <div><h3>create_usability_task</h3><div class="title">Create Usability Task</div></div>
+            <div class="badges"><span class="badge write">Writes data</span><span class="badge neutral">Uses credits</span></div>
+          </div>
+          <p>Sends one approved task to the testing hub, where a real person runs it while their screen is recorded. Costs 10 credits. Only called after you explicitly ask to send a specific task. Returns the new task right away; the assistant then checks its status.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>instructions</code></td><td>string</td><td>Yes</td><td>Tester-facing Markdown for one task: Role, Situation, Goal, Stop when, and Test data.</td></tr>
+                <tr><td><code>targetUrl</code></td><td>URL</td><td>No</td><td>The page where the tester starts. For a mobile app, the link testers install the build from, such as a TestFlight link.</td></tr>
+                <tr><td><code>platform</code></td><td>web, ios, android</td><td>No</td><td>What is tested; <code>web</code> by default. A mobile app needs the Hallway Test SDK in its test build.</td></tr>
+                <tr><td><code>appKey</code></td><td>string</td><td>For ios and android</td><td>The app under test, from <code>list_mobile_apps</code>. The tester's recording attaches itself to the task.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="get_usability_result">
+          <div class="tool-head">
+            <div><h3>get_usability_result</h3><div class="title">Get Usability Result</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span><span class="badge neutral">Live widget</span></div>
+          </div>
+          <p>Returns where a task stands right away, without waiting, and shows the live status card in clients that support it. This is how the assistant checks a task. When the recording is ready, it moves straight on to the review.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>taskId</code></td><td>UUID</td><td>Yes</td><td>The task returned by <code>create_usability_task</code>.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="wait_for_usability_result">
+          <div class="tool-head">
+            <div><h3>wait_for_usability_result</h3><div class="title">Wait for Usability Result</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span><span class="badge neutral">Live widget</span></div>
+          </div>
+          <p>The long-wait variant of <code>get_usability_result</code>: keeps the request open in segments of up to 15 minutes while the tester works, with a live status card. Used only by clients that tolerate long tool calls. Safe to call again after a timeout; it resumes watching the same task.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>taskId</code></td><td>UUID</td><td>Yes</td><td>The task returned by <code>create_usability_task</code>.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="list_usability_tasks">
+          <div class="tool-head">
+            <div><h3>list_usability_tasks</h3><div class="title">List Usability Tasks</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Lists your usability tasks, newest first, with their status. Used when you ask about your tests without naming one.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>cursor</code></td><td>string</td><td>No</td><td>The <code>nextCursor</code> from a previous call, to see older tasks.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="cancel_test_run">
+          <div class="tool-head">
+            <div><h3>cancel_test_run</h3><div class="title">Cancel Test Run</div></div>
+            <div class="badges"><span class="badge write">Destructive</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Cancels a test run that has been sent but not finished.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>taskId</code></td><td>UUID</td><td>Yes</td><td>The task to cancel.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <h3 style="margin-top:28px;font-size:15px">Test run result</h3>
+        <p style="color:var(--ink-dim);margin:0">The three test-run tools above return the same structured result:</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Field</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>taskId</code>, <code>runId</code></td><td>Identifiers of the task and its run.</td></tr>
+              <tr><td><code>status</code></td><td><code>working</code>, <code>input_required</code>, <code>completed</code>, <code>failed</code> or <code>cancelled</code>.</td></tr>
+              <tr><td><code>statusMessage</code></td><td>A human-readable note about the current status, when there is one.</td></tr>
+              <tr><td><code>jamUrl</code></td><td>Link to the session recording, once it is ready.</td></tr>
+              <tr><td><code>pollAfterSeconds</code></td><td>How long to wait before checking again.</td></tr>
+              <tr><td><code>createdAt</code>, <code>lastUpdatedAt</code></td><td>ISO 8601 timestamps.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="group-label">Recording review</p>
+
+        <article class="tool card" id="plan_jam_ux_audit">
+          <div class="tool-head">
+            <div><h3>plan_jam_ux_audit</h3><div class="title">Plan Jam UX Audit</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Sets the rules for reviewing a recording: the order in which evidence is gathered, how timestamps are calculated and linked, and the report format (summary, table of fixes, and a question about which fixes to implement). Needs the goal the tester was trying to reach; if it is missing, the assistant asks once.</p>
+          <p class="none">No parameters.</p>
+        </article>
+
+        <article class="tool card" id="jam_get_details">
+          <div class="tool-head">
+            <div><h3>jam_get_details</h3><div class="title">Get Jam Details</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>The first step of every review. Returns the recording type, duration, whether a voice transcript exists, and the share URL that every timestamp links back to.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>jamId</code></td><td>string</td><td>Yes</td><td>The recording ID from the recording link.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="jam_get_user_events">
+          <div class="tool-head">
+            <div><h3>jam_get_user_events</h3><div class="title">Get Jam User Events</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>The tester's clicks, typing and page changes. This is the main evidence for every finding: it shows hesitation, wrong turns, repeated clicks and defaults left untouched, and it is used to calculate video timestamps.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>jamId</code></td><td>string</td><td>Yes</td><td>The recording ID.</td></tr>
+                <tr><td><code>limit</code></td><td>integer, 1–500</td><td>No</td><td>Maximum number of events to return.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="jam_get_video_transcript">
+          <div class="tool-head">
+            <div><h3>jam_get_video_transcript</h3><div class="title">Get Jam Video Transcript</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>The tester's spoken comments with exact timestamps (WebVTT). Only used when the recording has microphone audio. Their words back up moments of confusion but are never the only basis for a finding.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>jamId</code></td><td>string</td><td>Yes</td><td>The recording ID.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="jam_get_frames">
+          <div class="tool-head">
+            <div><h3>jam_get_frames</h3><div class="title">Get Jam Video Frames</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Still images from the video. The assistant starts with an overview, then zooms in on the moments the event log points to. Frames confirm what was on screen; they don't replace the event log.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>jamId</code></td><td>string</td><td>Yes</td><td>The recording ID.</td></tr>
+                <tr><td><code>overview</code></td><td>boolean</td><td>No</td><td>Return frames spread across the whole recording.</td></tr>
+                <tr><td><code>at</code></td><td>integer[]</td><td>No</td><td>Exact moments to capture, in milliseconds from the start.</td></tr>
+                <tr><td><code>fromMs</code>, <code>toMs</code></td><td>integer</td><td>No</td><td>A time window to sample frames from, in milliseconds.</td></tr>
+                <tr><td><code>count</code></td><td>integer</td><td>No</td><td>Number of frames to return.</td></tr>
+                <tr><td><code>size</code></td><td><code>small</code> | <code>medium</code> | <code>large</code></td><td>No</td><td>Image size.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="jam_get_console_logs">
+          <div class="tool-head">
+            <div><h3>jam_get_console_logs</h3><div class="title">Get Jam Console Logs</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Browser console output from the session. Used only to explain a technical cause, such as a stuck submit button, behind friction the events already show.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>jamId</code></td><td>string</td><td>Yes</td><td>The recording ID.</td></tr>
+                <tr><td><code>logLevel</code></td><td><code>error</code> | <code>warn</code> | <code>info</code> | <code>debug</code> | <code>log</code></td><td>No</td><td>Only return messages of this level.</td></tr>
+                <tr><td><code>limit</code></td><td>integer, 1–500</td><td>No</td><td>Maximum number of messages to return.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="jam_get_network_requests">
+          <div class="tool-head">
+            <div><h3>jam_get_network_requests</h3><div class="title">Get Jam Network Requests</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Network requests made during the session. Used only to explain a technical cause, such as a failed page load or form submission, behind friction the events already show.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>jamId</code></td><td>string</td><td>Yes</td><td>The recording ID.</td></tr>
+                <tr><td><code>statusCode</code></td><td>integer, 100–599</td><td>No</td><td>Only return requests with this HTTP status.</td></tr>
+                <tr><td><code>contentType</code></td><td>string</td><td>No</td><td>Only return responses of this content type.</td></tr>
+                <tr><td><code>host</code></td><td>string</td><td>No</td><td>Only return requests to this host.</td></tr>
+                <tr><td><code>limit</code></td><td>integer, 1–500</td><td>No</td><td>Maximum number of requests to return.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <p class="group-label">Reviewing mobile app recordings</p>
+
+        <article class="tool card" id="setup_mobile_sdk">
+          <div class="tool-head">
+            <div><h3>setup_mobile_sdk</h3><div class="title">Set Up Mobile SDK</div></div>
+            <div class="badges"><span class="badge write">Creates an app key</span></div>
+          </div>
+          <p>Adds the Hallway Test SDK to your React Native or Expo app, so testers can record it. Ask your coding assistant to set up Hallway Test in your app. It reads your project, calls this tool and gets a plan with your endpoint and app key filled in, then applies it right away: it installs the package from <code>https://mcp.hallwaytest.ai/sdk/</code>, adds the config plugin (or the iOS microphone text in a bare app), adds the start-up code and the record button to your root layout or root component, and checks the result without a device. Your existing code, plugins and providers stay as they are. The assistant asks you before the native rebuild (and <code>pod install</code>), which needs a device and, for iOS, a Mac with Xcode. That rebuild and your first recording are all that is left to you.</p>
+          <p>The tool creates an app key when you have none. Called again with that key, it shows whether the first recording has arrived. In a chat app that cannot edit your files, such as claude.ai, you get the same plan as step-by-step instructions.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>framework</code></td><td>string</td><td>Yes</td><td><code>expo</code> or <code>react-native</code> (a bare app).</td></tr>
+                <tr><td><code>router</code></td><td>string</td><td>No</td><td><code>expo-router</code>, <code>react-navigation</code> or <code>none</code>, so recordings name each screen.</td></tr>
+                <tr><td><code>entryFile</code></td><td>string</td><td>No</td><td>The file that renders the app's root, such as <code>src/app/_layout.tsx</code> or <code>App.tsx</code>.</td></tr>
+                <tr><td><code>platforms</code></td><td>string[]</td><td>No</td><td><code>ios</code>, <code>android</code> or both (the default).</td></tr>
+                <tr><td><code>appKey</code></td><td>string</td><td>No</td><td>An existing app key from <code>list_mobile_apps</code>.</td></tr>
+                <tr><td><code>appName</code></td><td>string</td><td>No</td><td>Creates a new app key with this name.</td></tr>
+                <tr><td><code>urlScheme</code></td><td>string</td><td>No</td><td>The app's URL scheme, so testers can start a recording from a task link.</td></tr>
+                <tr><td><code>packageManager</code></td><td>string</td><td>No</td><td><code>npm</code> (the default), <code>yarn</code>, <code>pnpm</code> or <code>bun</code>.</td></tr>
+                <tr><td><code>testerBuilds</code></td><td>boolean</td><td>No</td><td>Also set up the release builds testers install from TestFlight or Play internal testing: an EAS profile or a local build, and a check that the SDK is linked into them. On by default when <code>platforms</code> include iOS, because iOS testers always install from TestFlight; pass <code>false</code> if your testers only use debug builds.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="list_mobile_apps">
+          <div class="tool-head">
+            <div><h3>list_mobile_apps</h3><div class="title">List Mobile Apps</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Lists your mobile apps that have a Hallway Test SDK key: name, platforms and app key. Your assistant uses it to pick the <code>appKey</code> for a mobile test. Create keys on the Mobile apps page of your dashboard, or let <code>setup_mobile_sdk</code> create one.</p>
+          <p class="none">No parameters.</p>
+        </article>
+
+        <article class="tool card" id="mobile_get_details">
+          <div class="tool-head">
+            <div><h3>mobile_get_details</h3><div class="title">Get Mobile Recording Details</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>The first step of every mobile review: device, app version, duration, whether the app crashed, whether screen video and microphone audio were recorded, event counts, and the recording link. All mobile times are seconds into the screen video, with pauses removed.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>get_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="mobile_get_user_events">
+          <div class="tool-head">
+            <div><h3>mobile_get_user_events</h3><div class="title">Get Mobile User Events</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Taps, swipes, long presses, scrolls, text input, keyboard, screen and navigation changes, each with its video time and the tapped view. The main evidence for finding where a person hesitated, got lost or tapped something that did nothing.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>get_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
+                <tr><td><code>limit</code></td><td>integer, 1–500</td><td>No</td><td>Maximum number of entries to return (default 200).</td></tr>
+                <tr><td><code>fromSeconds</code></td><td>number</td><td>No</td><td>Only entries at or after this second of the video.</td></tr>
+                <tr><td><code>toSeconds</code></td><td>number</td><td>No</td><td>Only entries at or before this second of the video.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="mobile_get_video_transcript">
+          <div class="tool-head">
+            <div><h3>mobile_get_video_transcript</h3><div class="title">Get Mobile Video Transcript</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>What the tester said while recording, as text with the video time of each phrase. Your assistant uses the tester's own words to confirm where they were confused. The first request transcribes the recording, which takes a few seconds per minute of video; later requests are instant. Available for recordings with microphone audio and a screen video of up to 100 MB (about 9 minutes). Each account can have up to 30 minutes of recordings transcribed per day (the limit resets at 00:00 UTC).</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>wait_for_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="mobile_get_frames">
+          <div class="tool-head">
+            <div><h3>mobile_get_frames</h3><div class="title">Get Mobile Video Frames</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Screenshots from the screen video, so your assistant can see what was on screen at the moments the events point to. Each frame links to that second in the recording. Up to 12 frames per request, from a screen video of up to 100 MB (about 9 minutes).</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>wait_for_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
+                <tr><td><code>overview</code></td><td>boolean</td><td>No</td><td>Frames spread evenly over the whole video.</td></tr>
+                <tr><td><code>at</code></td><td>number[], up to 12</td><td>No</td><td>Exact seconds of the video.</td></tr>
+                <tr><td><code>fromSeconds</code></td><td>number</td><td>No</td><td>Start of a window to take frames from.</td></tr>
+                <tr><td><code>toSeconds</code></td><td>number</td><td>No</td><td>End of that window.</td></tr>
+                <tr><td><code>count</code></td><td>integer, 1–12</td><td>No</td><td>How many frames (default 8 for an overview, 5 for a window).</td></tr>
+                <tr><td><code>size</code></td><td>string</td><td>No</td><td><code>small</code> (240 px wide), <code>medium</code> (480 px, the default) or <code>large</code> (720 px).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="mobile_get_errors">
+          <div class="tool-head">
+            <div><h3>mobile_get_errors</h3><div class="title">Get Mobile Errors</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>JavaScript errors, native crashes and main-thread stalls during the recording. Used to explain friction the events already show, and to report crashes.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>get_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
+                <tr><td><code>limit</code></td><td>integer, 1–500</td><td>No</td><td>Maximum number of entries to return (default 200).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="mobile_get_console_logs">
+          <div class="tool-head">
+            <div><h3>mobile_get_console_logs</h3><div class="title">Get Mobile Console Logs</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>JavaScript console output and native logs with their video times. Only used after the events point to a technical cause.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>get_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
+                <tr><td><code>level</code></td><td>error, warn, info, debug</td><td>No</td><td>Only entries at this level or more severe.</td></tr>
+                <tr><td><code>limit</code></td><td>integer, 1–500</td><td>No</td><td>Maximum number of entries to return (default 200).</td></tr>
+                <tr><td><code>fromSeconds</code></td><td>number</td><td>No</td><td>Only entries at or after this second of the video.</td></tr>
+                <tr><td><code>toSeconds</code></td><td>number</td><td>No</td><td>Only entries at or before this second of the video.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="mobile_get_network_requests">
+          <div class="tool-head">
+            <div><h3>mobile_get_network_requests</h3><div class="title">Get Mobile Network Requests</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>The app's HTTP responses, failed requests and WebSocket traffic with method, URL, status and duration. Only used after the events point to a technical cause, such as a spinner that never ends.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>get_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
+                <tr><td><code>statusCode</code></td><td>integer, 100–599</td><td>No</td><td>Only this status; 400 and 500 match the whole class.</td></tr>
+                <tr><td><code>host</code></td><td>string</td><td>No</td><td>Only requests to this host or its subdomains.</td></tr>
+                <tr><td><code>limit</code></td><td>integer, 1–500</td><td>No</td><td>Maximum number of entries to return (default 200).</td></tr>
+                <tr><td><code>fromSeconds</code></td><td>number</td><td>No</td><td>Only entries at or after this second of the video.</td></tr>
+                <tr><td><code>toSeconds</code></td><td>number</td><td>No</td><td>Only entries at or before this second of the video.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <footer>Questions or problems? Book a call from your <a href="/app">dashboard</a>.</footer>
+    </main>
+  </div>
+
+  <script>
+    // Show the MCP URL for whichever deployment serves this page (production, stage or a tunnel).
+    document.getElementById("server-url").textContent = location.origin + "/mcp";
+    document.querySelectorAll("button.copy").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var text = document.getElementById(button.dataset.copy).textContent;
+        navigator.clipboard.writeText(text).then(function () {
+          button.textContent = "Copied";
+          setTimeout(function () { button.textContent = "Copy"; }, 1500);
+        }).catch(function () {});
+      });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,841 @@
+import {
+  registerAppResource,
+  registerAppTool,
+  RESOURCE_MIME_TYPE,
+} from "@modelcontextprotocol/ext-apps/server";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { TEST_RUN_PROGRESS_ASSET_HASH } from "./config";
+import { JAM_TOOLS } from "../jam/jam-tools";
+import { createMobileTools, MOBILE_TOOLS, mobileReportFormat, type MobileToolName } from "../mobile/mobile-tools";
+import type { MediaUsage } from "../mobile/media-usage";
+import { SETUP_MOBILE_SDK_TOOL, setupMobileSdk, type SetupArgs } from "../mobile/sdk-setup";
+import { SHARED_JAM_CONNECTION_KEY } from "../jam/jam-oauth";
+import { TEST_REQUEST_COST } from "../credits/ledger";
+import { MCP_INSTRUCTIONS } from "./instructions";
+import { waitForResultWithProgress } from "./progress";
+import { registerMcpPrompts } from "./prompts";
+import { requestUsabilityTest } from "./request-test";
+import {
+  createTaskStoreForAuthenticatedOwner,
+  type D1DatabaseLike,
+} from "./task-store";
+import type { McpAuthenticatedOwner, McpScope } from "./owner-auth";
+import { customerTestUrl } from "../web/lib/agent-prompts";
+import { deriveTaskTitle } from "../web/lib/task-markdown";
+
+const RESOURCE_URI = "ui://widget/test-run-progress-v6.html";
+const LEGACY_RESOURCE_URIS = ["ui://widget/test-run-progress-v8.html"];
+const taskIdSchema = z.uuid();
+const taskStatusSchema = z.enum(["working", "input_required", "completed", "failed", "cancelled"]);
+const taskMarkdownFormattingRules = `MARKDOWN FORMATTING (mandatory when writing or passing task Markdown):
+- Use real newline characters in the string. Never pass a single-line blob with the two-character text \\n.
+- Separate paragraphs and labeled fields with a blank line.
+- Put each of Role / Situation / Goal / Stop when on its own line with a bold label, and a blank line between fields.
+- Test data: blank line after the heading, then a bullet list (- item). Leave a blank line before the list.
+- Inline code / exact values a tester must type: wrap in single backticks, e.g. \`nano\` or \`james.test+t1@example.com\`.
+  If the phrase itself contains a backtick, wrap with double backticks: \`\`Use \`code\` here.\`\`.
+- Prefer fenced code blocks only for multi-line payloads the tester must paste.
+- Each task is a heading followed by its fields as plain Markdown below it — never wrap a task in a collapsible/expandable block (no <details>/<summary>).
+- Do not collapse the task into one paragraph.`;
+
+const testDataSpecialCaseRules = `TEST DATA SPECIAL CASES:
+- If the flow requires confirming a phone number or email address (OTP, verification code, confirmation link) before it can proceed, do not invent a test email or test phone number for that step. Write \`use your credentials\` instead, so the tester enters their own real email/phone and can retrieve the code.
+- If the flow requires signing in and the target platform has closed or disabled public registration (invite-only, no self-serve signup, no way to create a fresh test account), do not invent login credentials.`;
+
+const createInputSchema: ZodRawShapeCompat = {
+  targetUrl: z.url().optional().describe(
+    "The website to test. For a mobile app (platform ios or android), the link testers install the build from, such as a TestFlight link.",
+  ) as never,
+  platform: z.enum(["web", "ios", "android"]).optional().describe(
+    "What is tested: web (the default) for a website, ios or android for a mobile app that has the Hallway Test SDK.",
+  ) as never,
+  appKey: z.string().min(1).optional().describe(
+    "Required for ios and android: the app key of the app under test, from list_mobile_apps. The tester's recording is attached automatically.",
+  ) as never,
+  instructions: z.string().min(1).describe(
+    `Tester-facing Markdown for one task (Role, Situation, Goal, Stop when, Test data). `
+    + `Use real newlines and blank lines between fields — not a single-line blob. `
+    + `Wrap exact values the tester must type in backticks (\`like this\`). `
+    + `Strip PM-only "Why this matters here" sections. `
+    + taskMarkdownFormattingRules,
+  ) as never,
+};
+
+const suitePlannerDescription = `Generates a complete Markdown (.md) file with a usability test suite covering multiple critical
+  user flows in a project. This tool is TERMINAL: after it finishes, no other
+  tool may be invoked in the same turn, including create_usability_task. The
+  suite it produces is a set of proposals, not an execution queue.
+
+  ## WHEN TO USE
+  Use when the user requests: a usability test suite, a UX audit plan, multiple
+  usability tasks, several user flows, an .md test suite, or a tester/PM
+  document spanning multiple critical flows.
+
+  Do NOT use for: a single task, click-by-click QA steps, smoke tests, or
+  regression checks.
+
+  ## BEHAVIOR
+  Runs autonomously in two phases with no user interaction, no confirmation
+  step, and no candidate list shown for approval.
+
+  PHASE 1 — DISCOVER
+  Mine all available project/session context: routes, page components,
+  navigation, schemas/models, auth, checkout, onboarding, specs, READMEs,
+  recent commits, recently edited files. Recent or discovery-dependent flows
+  get higher priority.
+
+  Rank flows by criticality:
+  - Critical: failure loses a sale or account immediately
+  - High: blocks a critical flow or destroys trust
+  - Medium: suppresses conversion but allows success
+  - Low: cosmetic/informational
+  Bump a flow up one level if it is new, recently changed, or
+  discovery-dependent.
+
+  Select 5–10 flows (one task per flow; never duplicate a flow — repeated
+  paths contaminate later recordings). If fewer than 5 real flows exist,
+  write one task per real flow and state this explicitly in the document.
+
+  PHASE 2 — WRITE
+  Output ONE Markdown document: "Usability Test Suite - [Product]" with
+  Product, Target user, Testing goal, Constraints, and Prepare-before-session
+  sections, followed by one heading per task (### T1: ..., ### T2: ..., ...)
+  with its fields written directly underneath — never inside a collapsible
+  block — sorted Critical > High > Medium > Low.
+
+  Each task block requires, in order: Role, Situation, Goal, Stop when
+  (60–120 words total, permitting both success and give-up), Test data
+  (literal values only — no placeholders/ranges/"any"), and a PM-only
+  "Why this matters here" citing concrete project facts (routes, files,
+  columns, commits). Use unique test data per task (e.g., +t1/+t2 email
+  suffixes) to avoid collisions. Tester-facing fields must be leak-free: no
+  UI element names, jargon, step counts, or navigation hints. Include a
+  fixed "Notes for the tester" section. Follow the exact shape and format
+  rules supplied in the system prompt precisely — heading format per task,
+  no collapsible/expandable blocks, no tables/flat lists for tasks, American
+  English test data.
+
+  ${testDataSpecialCaseRules}
+  For a task blocked on unknown login credentials, write the Test data line
+  as \`login credentials — ask user before dispatch\` instead of inventing
+  values, and note the closed-registration constraint in "Why this matters
+  here". This suite is generated with no user interaction, so the actual
+  question to the user happens later, at dispatch time via
+  create_usability_task, not here.
+
+  ${taskMarkdownFormattingRules}
+
+  ## HARD STOP — NO FURTHER ACTION
+  Once the .md document is produced, STOP COMPLETELY:
+  - No analysis, summary, recommendations, or follow-up questions.
+  - No tool calls of any kind, and specifically NEVER call
+    create_usability_task in this same turn — not for being Critical, not
+    because flows were verified, not because dispatch seems logical, and
+    not because the user previously asked for testing in general.
+  - The only permitted addition is one short sentence telling the user they
+    may pick any task and ask for it to be sent to a manual tester.
+  - Then end the turn.
+
+  create_usability_task may ONLY be called in a SUBSEQUENT turn, only after
+  the user explicitly names which task(s) to dispatch, and only for those
+  named tasks. If the user's request is ambiguous about which task(s), ask
+   for clarification instead of calling create_usability_task.
+   
+   IMPORTANT: It shlould ALWAYS generate a Markdown (.md) file`;
+
+const jamAuditPlannerDescription = `TRIGGER
+Called when a Jam URL/ID or a mobile app recording (mobileSessionId) plus a test case, QA scenario, spec, or audit request is available.
+Usually invoked programmatically after \`get_usability_result\` or \`wait_for_usability_result\` returns a recording, not typed directly by the user.
+Produces no visible result itself — it enforces the workflow below for subsequent tool calls.
+
+RESULT TYPE
+- A Jam capture (jamUrl): follow EVIDENCE SEQUENCE, TIMECODE MATH and LINK FORMAT below as written.
+- A mobile app recording (mobileSessionId and recordingUrl): use the mobile_* tools instead, in this order:
+  1. mobile_get_details — device, duration, crash, whether video and microphone audio exist, the viewer link.
+  2. mobile_get_user_events — source of truth (taps, swipes, input, screens, navigation); always required.
+  3. mobile_get_video_transcript — only if details shows microphoneAudio.
+  4. mobile_get_frames — only after events flag a suspected moment; start with overview, then exact seconds (at) of the evidence.
+  5. mobile_get_errors — crashes, JS errors, main-thread stalls; use to explain friction already proven by events.
+  6. mobile_get_console_logs / mobile_get_network_requests — only to explain a technical cause behind proven friction.
+  If the transcript or frames are unavailable, continue from events and say spoken or visual confirmation was unavailable.
+  Mobile times are already video seconds: no timecode math. Link every timecode as [m:ss](<viewerUrl>?t=<seconds>).
+  The precondition does not apply: audit a recording without a test case as exploratory use, and claim nothing about what the user intended.
+  Output for a recording replaces OUTPUT — PHASE 1: ${mobileReportFormat("<viewerUrl>")}
+  The hard stop and PHASE 2 apply unchanged, with the table's numbers as the fixes the user can confirm.
+
+PRECONDITION
+If test-case context (the intended goal) is missing, ask once and stop.
+A recording without an intended goal is a description, not an audit.
+
+EVIDENCE SEQUENCE (strict order)
+1. get_jam_details — confirms mic audio presence, gives base metadata.
+2. get_user_events — source of truth for what happened; always required.
+3. get_transcript — only if details confirms microphone audio.
+4. get_frames — only after events flag a suspected moment; start wide (overview), then narrow to evidence-led sample.
+5. get_console_logs / get_network_requests — only to explain a technical cause behind friction already proven by 1-4.
+Never claim friction from a summary, single frame, silence, or one failed request alone.
+
+TIMECODE MATH
+- base = timestamp - elapsedMs (from a navigation event); confirm with a second navigation event.
+- offset = epoch_timestamp - base.
+- Typed events mark end of a batched typing burst.
+- Click events have no timestamp — bound between stamped events, label as approximate.
+- A claim is valid only if events, transcript, or this arithmetic supports it.
+
+LINK FORMAT
+Every timecode is a markdown link: [m:ss](https://jam.dev/c/<id>?startFrom=<offset_seconds>)
+- Use &startFrom if the URL already has a query string.
+- Never use raw epoch time.
+- Screenshot recordings have no timecode.
+- Multiple Jams: link each timecode to its own recording.
+
+OUTPUT — PHASE 1 (visible, exactly 3 elements, this order)
+1. Summary: 3-6 sentences on how hard the goal was — grounded in total time, worst delay, or wrong-click count. Max 2 linked timecodes.
+2. Table: 3-6 proven, cause-level fixes, cheapest-first within severity tier.
+   Columns: # | Fix | Evidence (linked timecode) | Severity (conversion risk / friction / polish)
+3. Question: ask which numbered fixes to implement; state unmentioned fixes will be skipped.
+
+Do NOT in phase 1: print methodology, selectors, raw events, an evidence table, or a timeline. Do NOT edit code.
+
+## HARD STOP — NO CODE CHANGES WITHOUT EXPLICIT CONFIRMATION
+Phase 1 output is recommendations ONLY. Under no circumstances may any code be
+modified, created, or deleted as part of or immediately after Phase 1 —
+not even for fixes that seem obvious, low-risk, or urgent. The table in
+Phase 1 is the only thing the user sees; it is not an action, it is a menu.
+Implementation may begin ONLY in a subsequent turn, and ONLY after the user
+explicitly confirms which numbered fix(es) from the table to implement. If
+the user's confirmation is ambiguous about which fix(es), ask for
+clarification instead of making any change.
+
+OUTPUT — PHASE 2 (only after user explicitly confirms which fixes to implement)
+- Locate code via test route + event selectors.
+- Implement only the fixes the user explicitly confirmed.
+- Preserve: pricing, backend/DB behavior, button copy, test IDs.
+- Verify each change.
+- Report: file changed, linked evidence timecode, observable acceptance criteria, any unverified behavior.`;
+
+const testRunSchema = {
+  runId: taskIdSchema,
+  taskId: taskIdSchema,
+  status: taskStatusSchema,
+  statusMessage: z.string().optional(),
+  pollAfterSeconds: z.number().positive(),
+  jamUrl: z.url().optional(),
+  /** A mobile app test's result: the hub's session viewer, and the id the mobile_* tools take. */
+  recordingUrl: z.url().optional(),
+  mobileSessionId: z.string().optional(),
+  /** A mobile test the tester finished with their own text instead of a recording: any link or note, unchecked. */
+  resultLink: z.string().optional(),
+  createdAt: z.string(),
+  lastUpdatedAt: z.string(),
+};
+
+/** Where a test is, in the words a customer would use; the MCP task status alone stays "working" until the end. */
+const testStageSchema = z.enum(["waiting_for_tester", "tester_accepted", "testing", "result_ready", "cancelled", "failed"]);
+type TestStage = z.infer<typeof testStageSchema>;
+
+const taskListSchema = {
+  tasks: z.array(z.object({
+    taskId: taskIdSchema,
+    title: z.string().optional(),
+    status: taskStatusSchema,
+    stage: testStageSchema,
+    statusMessage: z.string().optional(),
+    targetUrl: z.string().optional(),
+    createdAt: z.string(),
+    lastUpdatedAt: z.string(),
+    testPageUrl: z.string().describe("The test's page in the Hallway Test web app."),
+    jamUrl: z.string().optional(),
+    recordingUrl: z.string().optional(),
+    mobileSessionId: z.string().optional(),
+    resultLink: z.string().optional(),
+  })),
+  nextCursor: z.string().optional(),
+};
+
+function assetsOrigin(assetsUrl: string): string {
+  return new URL(assetsUrl).origin;
+}
+
+function withWorkerOrigin(html: string, origin: string): string {
+  return html.replace(/<head(?:\s[^>]*)?>/i, `$&\n<meta name="worker-origin" content="${origin}">`);
+}
+
+async function widgetHtml(env: McpServerEnv): Promise<string> {
+  const origin = assetsOrigin(env.ASSETS_URL);
+  if (env.ASSETS) {
+    const assetUrl = new URL(`/test-run-progress-${TEST_RUN_PROGRESS_ASSET_HASH}.html`, env.ASSETS_URL);
+    const response = await env.ASSETS.fetch(new Request(assetUrl));
+    if (response.ok) return withWorkerOrigin(await response.text(), origin);
+  }
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="worker-origin" content="${origin}">
+    <title>Test Run Progress</title>
+    <link rel="stylesheet" href="${origin}/widgets/test-run-progress-${TEST_RUN_PROGRESS_ASSET_HASH}.css">
+  </head>
+  <body>
+    <div id="test-run-progress-root"></div>
+    <script type="module" src="${origin}/widgets/test-run-progress-${TEST_RUN_PROGRESS_ASSET_HASH}.js"></script>
+  </body>
+</html>`;
+}
+
+export type McpServerEnv = {
+  ASSETS_URL: string;
+  /** Mobile SDK session files, for the mobile_* tools. */
+  MOBILE_FILES?: R2Bucket;
+  /** Cut frames and audio from mobile screen videos, for mobile_get_frames and mobile_get_video_transcript. */
+  MEDIA?: MediaBinding;
+  /** Workers AI, which transcribes the tester's speech in mobile recordings. */
+  AI?: Ai;
+  ASSETS?: { fetch(request: Request): Promise<Response> };
+  DB: D1DatabaseLike;
+  HUB_QA_SEED_ID: string;
+  TASK_CURSOR_SIGNING_SECRET: string;
+  QA_RUN_WAITER?: DurableObjectNamespace;
+  JAM_CONNECTION?: DurableObjectNamespace;
+};
+
+export type McpServerHooks = {
+  /** Runs after a task is dispatched to the hub; must not block or throw into the tool call. */
+  onTaskDispatched?(task: { taskId: string; targetUrl?: string; instructions: string }): void;
+  /** Runs when a test is refused for a short balance; must not block or throw into the tool call. */
+  onInsufficientCredits?(request: { balance: number; targetUrl?: string; instructions: string }): void;
+  /** Runs after a transcript or frames cost money, or the daily limit refused one; must not block or throw. */
+  onMediaUsage?(usage: MediaUsage): void;
+  /** Where the person tops up, shown to them through the agent when their balance is short. */
+  topUpUrl?: string;
+  /** This Worker's public origin, for recording viewer links. Defaults to ASSETS_URL's origin. */
+  publicOrigin?: string;
+};
+
+export function createMcpServer(
+  env: McpServerEnv,
+  authenticatedOwner: McpAuthenticatedOwner,
+  hooks: McpServerHooks = {},
+): McpServer {
+  const taskStore = createTaskStoreForAuthenticatedOwner(env.DB, authenticatedOwner, {
+    cursorSigningSecret: env.TASK_CURSOR_SIGNING_SECRET,
+  });
+  const server = new McpServer({ name: "hallwaytest", version: "0.1.0" }, { instructions: MCP_INSTRUCTIONS });
+  const origin = assetsOrigin(env.ASSETS_URL);
+  const resourceMeta = {
+    ui: {
+      prefersBorder: true,
+      csp: { resourceDomains: [origin], connectDomains: [origin] },
+    },
+    "openai/widgetCSP": {
+      resource_domains: [origin],
+      connect_domains: [origin],
+    },
+  };
+
+  for (const resourceUri of [RESOURCE_URI, ...LEGACY_RESOURCE_URIS]) {
+    registerAppResource(
+      server,
+      resourceUri === RESOURCE_URI ? "Test Run Progress" : "Test Run Progress Legacy",
+      resourceUri,
+      { description: "Test run progress markup", _meta: resourceMeta },
+      async () => ({
+        contents: [{
+          uri: resourceUri,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: await widgetHtml(env),
+          _meta: resourceMeta,
+        }],
+      }),
+    );
+  }
+
+  registerAppTool(
+    server,
+    "plan_usability_test_suite",
+    {
+      title: "Plan Usability Test Suite",
+      description: suitePlannerDescription,
+      inputSchema: {},
+      annotations: { title: "Plan Usability Test Suite", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["model"] } },
+    },
+    async () => ({ content: [] }),
+  );
+
+  registerAppTool(
+    server,
+    "plan_jam_ux_audit",
+    {
+      title: "Plan Jam UX Audit",
+      description: jamAuditPlannerDescription,
+      inputSchema: {},
+      annotations: { title: "Plan Jam UX Audit", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["model"] } },
+    },
+    async () => ({ content: [] }),
+  );
+
+  registerAppTool(
+    server,
+    "create_usability_task",
+    {
+      title: "Create Usability Task",
+      description: `Creates one approved usability task and dispatches it to the testing hub for a manual human tester. Pass tester-facing Markdown for the named task as instructions (Role, Situation, Goal, Stop when, Test data). Strip PM-only "Why this matters here". Preserve real newlines and blank lines so the hub renders lists and fields correctly.
+
+${taskMarkdownFormattingRules}
+
+${testDataSpecialCaseRules}
+Ask the user which login credentials the tester should use, then substitute the real answer into the instructions before calling this tool.
+
+This call returns the dispatched taskId immediately. As soon as it returns, in the same turn:
+1. Tell the user the taskId and exactly: "A real person is now running this test. It usually takes 15-30 minutes. Ask me to check the status at any time."
+2. Then check once with get_usability_result. If your client keeps long requests open, you may call wait_for_usability_result instead to follow the session until the recording arrives. Telling the user does not replace this check - both must happen, message first.
+
+PRECONDITION - verify before every call:
+Call this tool only if all of the following are true:
+1. In their most recent message, the user explicitly asked to send/dispatch a task to a tester.
+2. The user identified which task - by ID (e.g. T1, T3), by flow name, or by explicit "all of them."
+3. If the task requires signing in to a platform with closed/disabled registration, the user has supplied real login credentials for the tester to use. If credentials are still unknown, do not call this tool - ask the user for them first.
+
+If any condition fails: do not call. Respond in text and ask what is missing.
+
+Explicitly NOT authorization to call: finishing a suite document; user praise/approval of the document; phrases like "looks good," "let's go," "next," "proceed," "continue"; a task's Critical severity; your own judgment that dispatch is the obvious next step. A plan is a plan, not consent to execute.
+
+Timing rule: Never call this tool in the same turn that produced the suite document. That turn must end with the document plus one offer to send a task. Dispatch only happens in a later turn, after explicit user request.
+
+Scope rule: One call per explicitly named task. Never iterate over an entire suite. If one task is named, make exactly one call.`,
+      inputSchema: createInputSchema,
+      outputSchema: testRunSchema,
+      annotations: { title: "Create Usability Task", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      _meta: { ui: { visibility: ["model"] } },
+    },
+    async ({ targetUrl, instructions, platform, appKey }, extra) => {
+      const denied = requireScope(authenticatedOwner, "tests:dispatch");
+      if (denied) return denied;
+      const mobile = platform === "ios" || platform === "android" ? { platform, appKey: appKey ?? "" } : undefined;
+      if (mobile && (!mobile.appKey || !targetUrl)) {
+        return {
+          content: [{ type: "text" as const, text: "A mobile test needs appKey (call list_mobile_apps) and targetUrl set to the install link, such as a TestFlight link. No test was created." }],
+          isError: true,
+        };
+      }
+
+      const outcome = await requestUsabilityTest({
+        db: env.DB,
+        taskStore,
+        ownerKey: authenticatedOwner.ownerKey,
+        qaSeedId: env.HUB_QA_SEED_ID,
+        targetUrl,
+        instructions,
+        ...(mobile ? { mobile } : {}),
+        requestId: extra.requestId,
+        source: "mcp",
+      });
+      if (!outcome.created && outcome.reason === "unknown_app") {
+        return {
+          content: [{ type: "text" as const, text: `appKey is not one of this account's live app keys for ${platform}. Call list_mobile_apps and use one of its keys. No test was created.` }],
+          isError: true,
+        };
+      }
+      if (!outcome.created) {
+        try {
+          hooks.onInsufficientCredits?.({ balance: outcome.balance, targetUrl, instructions });
+        } catch (error) {
+          console.error("onInsufficientCredits hook failed", error);
+        }
+        return insufficientCredits(outcome.balance, hooks.topUpUrl);
+      }
+      const task = { taskId: outcome.taskId };
+      try {
+        hooks.onTaskDispatched?.({ taskId: task.taskId, targetUrl, instructions });
+      } catch (error) {
+        console.error("onTaskDispatched hook failed", error);
+      }
+
+      return taskResult(await taskStore.getTask(task.taskId), taskStore, false, true);
+    },
+  );
+
+  registerAppTool(
+    server,
+    "wait_for_usability_result",
+    {
+      title: "Wait for Usability Result",
+      description: `Waits for the testing hub to return the manual tester's result for a taskId, which arrives as a JamDev recording link.
+
+This is the long-wait variant: it keeps the request open while a human tester works, in segments of up to 15 minutes, and asks you to call it again when a segment ends. Use it only when your client tolerates long tool calls. Otherwise use get_usability_result, which answers immediately; it is the default way to check a task, including when the user says "Check task status now" after a timeout.
+
+The widget receives taskId from the tool request, mounts immediately, and displays live status for the user until the JamDev capture is ready.
+
+A mobile app test (created with platform ios or android) resolves with a mobileSessionId and a recordingUrl instead of a JamDev link; treat it the same way, and plan_jam_ux_audit tells you to use the mobile_* tools for it.
+
+REQUIRED NEXT STEP: As soon as this tool returns a JamDev link or a mobile recording, you must call plan_jam_ux_audit in the same turn, passing that link or mobileSessionId as its input, before responding to the user. Do not surface the raw JamDev link to the user first — plan_jam_ux_audit is the next required action, not optional follow-up. Only after plan_jam_ux_audit returns should you summarize both the JamDev link and the audit plan to the user. If this tool instead resolves with a failed/cancelled status, report that status directly and do not call plan_jam_ux_audit.`,
+      inputSchema: { taskId: taskIdSchema },
+      outputSchema: testRunSchema,
+      annotations: { title: "Wait for Usability Result", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { resourceUri: RESOURCE_URI } },
+    },
+    async ({ taskId }, extra) => {
+      const denied = requireScope(authenticatedOwner, "runs:read");
+      if (denied) return denied;
+
+      const result = await waitForTaskCompletion(env, authenticatedOwner, taskStore, taskId, extra);
+      return taskResult(result.task, taskStore, result.resume);
+    },
+  );
+
+  registerAppTool(
+    server,
+    "get_usability_result",
+    {
+      title: "Get Usability Result",
+      description: `Returns the current status of a usability task right away, without waiting. This is the default way to check a task after create_usability_task, and whenever the user asks for the status, including "Check task status now".
+
+While a human tester is still working, tell the user the status and that they can ask again later. Do not call this tool repeatedly in a loop within one turn: a session usually takes 15-30 minutes.
+
+When the result has a jamUrl, call plan_jam_ux_audit next and audit that recording before summarizing. When it has a mobileSessionId, audit it with the mobile_* tools. When the task failed or was cancelled, report that status directly.`,
+      inputSchema: { taskId: taskIdSchema },
+      outputSchema: testRunSchema,
+      annotations: { title: "Get Usability Result", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { resourceUri: RESOURCE_URI } },
+    },
+    async ({ taskId }) => {
+      const denied = requireScope(authenticatedOwner, "runs:read");
+      if (denied) return denied;
+      return taskResult(await taskStore.getTask(taskId), taskStore, false, false, "snapshot");
+    },
+  );
+
+  registerAppTool(
+    server,
+    "list_usability_tasks",
+    {
+      title: "List Usability Tasks",
+      description: "Lists the usability tasks this account created, newest first: each with its title, site, stage (waiting_for_tester, tester_accepted, testing, result_ready, cancelled or failed), a link to its page in the Hallway Test web app and, once the result is in, the link to the result (jamUrl, recordingUrl with mobileSessionId, or resultLink). Use it when the user asks about their tests without giving a taskId. Pass nextCursor back as cursor to see older tasks. Audit a single result with get_usability_result.",
+      inputSchema: {
+        cursor: z.string().min(1).optional().describe("The nextCursor from a previous call, to list older tasks.") as never,
+      },
+      outputSchema: taskListSchema,
+      annotations: { title: "List Usability Tasks", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { visibility: ["model"] } },
+    },
+    async ({ cursor }) => {
+      const denied = requireScope(authenticatedOwner, "runs:read");
+      if (denied) return denied;
+      let page: Awaited<ReturnType<typeof taskStore.listTasks>>;
+      try {
+        page = await taskStore.listTasks(cursor);
+      } catch {
+        return { content: [{ type: "text" as const, text: "That cursor is not valid. Call list_usability_tasks without a cursor." }], isError: true };
+      }
+      const pageOrigin = hooks.publicOrigin ?? origin;
+      const tasks = await Promise.all(page.tasks.map(async (task) => ({
+        taskId: task.taskId,
+        ...(task.run.instructions ? { title: deriveTaskTitle(task.run.instructions, task.taskId) } : {}),
+        status: task.status,
+        stage: testStage(task.status, task.run.status),
+        ...(task.statusMessage ? { statusMessage: task.statusMessage } : {}),
+        ...(task.run.targetUrl ? { targetUrl: task.run.targetUrl } : {}),
+        createdAt: task.createdAt,
+        lastUpdatedAt: task.lastUpdatedAt,
+        testPageUrl: customerTestUrl(pageOrigin, task.taskId),
+        ...(await resultLinksFor(task, taskStore)),
+      })));
+      const lines = tasks.map((task) => {
+        const result = "jamUrl" in task ? task.jamUrl : "recordingUrl" in task ? task.recordingUrl : "resultLink" in task ? task.resultLink : null;
+        return `- ${task.title ? `"${task.title}" ` : ""}(${task.taskId}): ${STAGE_LABELS[task.stage]}${task.targetUrl ? ` on ${task.targetUrl}` : ""}, created ${task.createdAt}. Page: ${task.testPageUrl}${result ? `. Result: ${result}` : ""}`;
+      });
+      return {
+        content: [{
+          type: "text" as const,
+          text: tasks.length
+            ? `${tasks.length} task${tasks.length === 1 ? "" : "s"}, newest first:\n${lines.join("\n")}${page.nextCursor ? "\nOlder tasks exist; pass nextCursor as cursor to see them." : ""}\nUse get_usability_result with a taskId for its result.`
+            : "This account has no usability tasks yet.",
+        }],
+        structuredContent: { tasks, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    "cancel_test_run",
+    {
+      title: "Cancel Test Run",
+      description: "Cancels a dispatched test run.",
+      inputSchema: { taskId: taskIdSchema },
+      outputSchema: testRunSchema,
+      annotations: { title: "Cancel Test Run", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: {} },
+    },
+    async ({ taskId }) => {
+      const denied = requireScope(authenticatedOwner, "runs:cancel");
+      if (denied) return denied;
+      await taskStore.updateTaskStatus(taskId, "cancelled", "Cancelled by user");
+      return taskResult(await taskStore.getTask(taskId), taskStore);
+    },
+  );
+
+  for (const [name, tool] of Object.entries(MOBILE_TOOLS) as Array<[MobileToolName, (typeof MOBILE_TOOLS)[MobileToolName]]>) {
+    registerAppTool(
+      server,
+      name,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.inputSchema as ZodRawShapeCompat,
+        annotations: { title: tool.title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        _meta: { ui: { visibility: ["model"] } },
+      },
+      async (arguments_) => {
+        const denied = requireScope(authenticatedOwner, "runs:read");
+        if (denied) return denied;
+        if (!env.MOBILE_FILES) return { content: [{ type: "text" as const, text: "Mobile recordings are unavailable." }], isError: true };
+        const tools = createMobileTools(
+          { DB: env.DB as unknown as D1Database, MOBILE_FILES: env.MOBILE_FILES, MEDIA: env.MEDIA, AI: env.AI },
+          authenticatedOwner.ownerKey,
+          hooks.publicOrigin ?? origin,
+          {
+            onMediaUsage: (usage) => {
+              try {
+                hooks.onMediaUsage?.(usage);
+              } catch (error) {
+                console.error("onMediaUsage hook failed", error);
+              }
+            },
+          },
+        );
+        return tools.call(name, arguments_ as Record<string, unknown>);
+      },
+    );
+  }
+
+  registerAppTool(
+    server,
+    "setup_mobile_sdk",
+    {
+      title: SETUP_MOBILE_SDK_TOOL.title,
+      description: SETUP_MOBILE_SDK_TOOL.description,
+      inputSchema: SETUP_MOBILE_SDK_TOOL.inputSchema as ZodRawShapeCompat,
+      outputSchema: SETUP_MOBILE_SDK_TOOL.outputSchema as ZodRawShapeCompat,
+      // Not read-only: with appName it creates an app key.
+      annotations: { title: SETUP_MOBILE_SDK_TOOL.title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      _meta: { ui: { visibility: ["model"] } },
+    },
+    async (arguments_) => {
+      const denied = requireScope(authenticatedOwner, "runs:read");
+      if (denied) return denied;
+      return setupMobileSdk(
+        { DB: env.DB, MOBILE_FILES: env.MOBILE_FILES },
+        authenticatedOwner.ownerKey,
+        hooks.publicOrigin ?? origin,
+        arguments_ as SetupArgs,
+        authenticatedOwner.grantedScopes.includes("tests:dispatch"),
+      );
+    },
+  );
+
+  for (const [name, tool] of Object.entries(JAM_TOOLS)) {
+    registerAppTool(
+      server,
+      name,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.inputSchema as ZodRawShapeCompat,
+        annotations: { title: tool.title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        _meta: { ui: { visibility: ["model"] } },
+      },
+      async (arguments_) => {
+        const denied = requireScope(authenticatedOwner, "jam:read");
+        if (denied) return denied;
+        return callJamTool(env, tool.upstreamName, arguments_);
+      },
+    );
+  }
+
+  registerMcpPrompts(server);
+
+  return server;
+}
+
+async function callJamTool(
+  env: McpServerEnv,
+  upstreamName: string,
+  arguments_: Record<string, unknown>,
+): Promise<CallToolResult> {
+  if (!env.JAM_CONNECTION) {
+    return { content: [{ type: "text", text: "Jam connection is unavailable." }], isError: true };
+  }
+
+  try {
+    const agent = env.JAM_CONNECTION.get(env.JAM_CONNECTION.idFromName(SHARED_JAM_CONNECTION_KEY));
+    const response = await agent.fetch("https://jam-connection/tool", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ upstreamName, arguments: arguments_ }),
+    });
+    if (!response.ok) {
+      return { content: [{ type: "text", text: "Jam request failed. Reconnect Jam and try again." }], isError: true };
+    }
+    return await response.json() as CallToolResult;
+  } catch {
+    return { content: [{ type: "text", text: "Jam request failed. Reconnect Jam and try again." }], isError: true };
+  }
+}
+
+/** What the model relays to the person when their balance cannot pay for a test. */
+function insufficientCredits(balance: number, topUpUrl?: string): CallToolResult {
+  const credits = (count: number) => `${count} ${count === 1 ? "credit" : "credits"}`;
+  const next = topUpUrl
+    ? ` Tell the user they need to top up their balance before requesting a test, and give them this link, where they can top up: ${topUpUrl} During the pilot, top-ups are arranged on a short call booked from that page. Once topped up, they can ask again.`
+    : " Tell the user they need to top up their balance before requesting a test, then they can ask again.";
+  return {
+    content: [{
+      type: "text",
+      text: `Not enough credits to request a usability test. Each test costs ${credits(TEST_REQUEST_COST)} and the balance is ${credits(balance)}. No test was created.${next}`,
+    }],
+    isError: true,
+  };
+}
+
+function requireScope(owner: McpAuthenticatedOwner, scope: McpScope): CallToolResult | null {
+  return owner.grantedScopes.includes(scope)
+    ? null
+    : { content: [{ type: "text", text: `Insufficient scope: ${scope}.` }], isError: true };
+}
+
+async function waitForTaskCompletion(
+  env: McpServerEnv,
+  authenticatedOwner: McpAuthenticatedOwner,
+  taskStore: ReturnType<typeof createTaskStoreForAuthenticatedOwner>,
+  taskId: string,
+  extra: {
+    _meta?: { progressToken?: string | number };
+    sendNotification: (notification: any) => Promise<void>;
+  },
+) : Promise<{ task: Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>; resume: boolean }> {
+  const task = await taskStore.getTask(taskId);
+  if (!task || ["completed", "failed", "cancelled"].includes(task.status) || !env.QA_RUN_WAITER) {
+    return { task, resume: false };
+  }
+
+  const progressToken = extra._meta?.progressToken;
+  const reportProgress = (progress: number, message: string) => progressToken === undefined
+    ? Promise.resolve()
+    : extra.sendNotification({
+        method: "notifications/progress",
+        params: { progressToken, progress, message },
+      });
+  await reportProgress(3, task.statusMessage ?? "Waiting for QA tester");
+
+  const waiter = env.QA_RUN_WAITER.get(env.QA_RUN_WAITER.idFromName(`${authenticatedOwner.ownerKey}:${taskId}`));
+  const response = await waitForResultWithProgress(
+    waiter.fetch(`https://qa-run-waiter/wait?taskId=${taskId}`, {
+      headers: { "x-authenticated-owner-id": authenticatedOwner.ownerKey },
+    }),
+    reportProgress,
+  );
+  return { task: await taskStore.getTask(taskId), resume: response.status === 504 };
+}
+
+async function taskResult(
+  task: Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>,
+  taskStore: ReturnType<typeof createTaskStoreForAuthenticatedOwner>,
+  resume = false,
+  created = false,
+  mode: "wait" | "snapshot" = "wait",
+) {
+  if (!task) {
+    return { content: [{ type: "text" as const, text: "Test run not found." }], isError: true };
+  }
+
+  const structuredContent = {
+    ...taskBridgeData(task),
+    ...(await resultLinksFor(task, taskStore)),
+  };
+  const statusNarration = task.statusMessage ?? `Test run is ${task.status}`;
+  // A snapshot is read by a model that will not be woken up later, so it must hand control back
+  // to the person instead of polling on its own every second.
+  const pollNarration = mode === "snapshot"
+    ? task.status === "failed" || task.status === "cancelled"
+      ? `${statusNarration}. No recording will arrive for this task.`
+      : task.status === "completed"
+        ? `${statusNarration}. The task is complete, but no recording link was stored; point the user to their dashboard.`
+        : `${statusNarration}. Not finished yet. Tell the user and stop; check again with get_usability_result when they ask.`
+    : `${statusNarration}. Check again in ${structuredContent.pollAfterSeconds} second${structuredContent.pollAfterSeconds === 1 ? "" : "s"}.`;
+  return {
+    content: [{
+      type: "text" as const,
+      text: resume
+        ? `The 15-minute wait segment expired while the QA tester is still working. Do not write to the user. Immediately call wait_for_usability_result again with taskId ${task.taskId} in this same assistant turn.`
+        : created
+          ? `Task created with taskId ${task.taskId}. A human tester now runs it; check its status with get_usability_result.`
+        : "jamUrl" in structuredContent && structuredContent.jamUrl
+          ? `${statusNarration}. View the Jam capture at ${structuredContent.jamUrl}.`
+          : "mobileSessionId" in structuredContent && structuredContent.mobileSessionId
+            ? `${statusNarration}. The mobile app recording is at ${structuredContent.recordingUrl}; audit it with the mobile_* tools using sessionId ${structuredContent.mobileSessionId}.`
+            : "resultLink" in structuredContent && structuredContent.resultLink
+              ? `${statusNarration}. The tester attached no recording, only this link or note: ${structuredContent.resultLink}. There is no recording for the mobile_* tools; tell the user what the tester sent.`
+              : pollNarration,
+    }],
+    structuredContent,
+  };
+}
+
+function taskBridgeData(task: NonNullable<Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>>) {
+  return {
+    runId: task.taskId,
+    taskId: task.taskId,
+    status: task.status,
+    ...(task.statusMessage ? { statusMessage: task.statusMessage } : {}),
+    pollAfterSeconds: (task.pollInterval ?? 1_000) / 1_000,
+    createdAt: task.createdAt,
+    lastUpdatedAt: task.lastUpdatedAt,
+  };
+}
+
+/** A completed task's result: a Jam capture link, a mobile recording's viewer link and id, or a tester's typed link. */
+const STAGE_LABELS: Record<TestStage, string> = {
+  waiting_for_tester: "waiting for a tester",
+  tester_accepted: "a tester accepted it",
+  testing: "being tested now",
+  result_ready: "result ready",
+  cancelled: "cancelled",
+  failed: "failed",
+};
+
+/** Combines the MCP task status with the tester run's status, which says how far the test got. */
+function testStage(taskStatus: string, runStatus: string | null): TestStage {
+  if (taskStatus === "cancelled") return "cancelled";
+  if (taskStatus === "failed") return "failed";
+  if (taskStatus === "completed" || runStatus === "jamdev_submitted") return "result_ready";
+  if (runStatus === "testing") return "testing";
+  if (runStatus === "accepted") return "tester_accepted";
+  return "waiting_for_tester";
+}
+
+async function resultLinksFor(
+  task: NonNullable<Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>>,
+  taskStore: ReturnType<typeof createTaskStoreForAuthenticatedOwner>,
+): Promise<{ jamUrl: string } | { recordingUrl: string; mobileSessionId: string } | { resultLink: string } | Record<never, never>> {
+  if (task.status !== "completed") return {};
+  try {
+    const result = await taskStore.getTaskResult(task.taskId) as { structuredContent?: { jamUrl?: unknown; recordingUrl?: unknown; mobileSessionId?: unknown; resultLink?: unknown } };
+    const content = result.structuredContent;
+    if (typeof content?.jamUrl === "string") return { jamUrl: content.jamUrl };
+    if (typeof content?.recordingUrl === "string" && typeof content.mobileSessionId === "string") {
+      return { recordingUrl: content.recordingUrl, mobileSessionId: content.mobileSessionId };
+    }
+    if (typeof content?.resultLink === "string") return { resultLink: content.resultLink };
+    return {};
+  } catch {
+    return {};
+  }
+}

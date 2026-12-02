@@ -1,0 +1,891 @@
+/**
+ * The setup_mobile_sdk MCP tool: adds the Hallway Test SDK to the customer's React Native app through their coding
+ * assistant. The assistant has the project open, so the tool returns a plan it can execute step by step (commands to
+ * run, files to create or merge into, a self-check, and the native rebuild it must ask about), with the endpoint and
+ * app key filled in. An assistant without file access relays the same plan to the user as instructions.
+ *
+ * The SDK is installed from the tarball this Worker serves at /sdk/<file>; the newest one in MOBILE_FILES under
+ * sdk/ is the version offered (scripts/upload-sdk.mts puts it there). Called again with the app key, the tool
+ * reports whether a recording has arrived, which is how the assistant confirms the setup.
+ *
+ * framework "ios-native" is a Swift (or Objective-C) app without React Native: it gets the native iOS SDK,
+ * HallwayTestKit, as a CocoaPods pod from the podspec served next to the XCFramework zip (upload-sdk --ios). The
+ * assistant edits the Podfile, Info.plist and Swift files; it never edits project.pbxproj, so anything that lives
+ * there (a generated Info.plist's keys, a tester build configuration) is an ask_user step with the clicks in Xcode.
+ */
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { createMobileAppStore, validateMobileApp, type MobileApp, type MobilePlatform } from "../app/mobile-apps";
+import type { D1DatabaseLike } from "../mcp/task-store";
+
+export const SDK_PACKAGE = "@hallwaytest/react-native";
+export const IOS_SDK_POD = "HallwayTestKit";
+const SDK_FILE = /^sdk\/(hallwaytest-react-native-(\d+)\.(\d+)\.(\d+)\.tgz)$/;
+const IOS_SDK_FILE = /^sdk\/(HallwayTestKit-(\d+)\.(\d+)\.(\d+)\.podspec)$/;
+/** Where an SDK file lives in MOBILE_FILES; GET /sdk/<file> serves it. */
+export const sdkObjectKey = (file: string) => `sdk/${file}`;
+
+/** The SDK files GET /sdk/<file> serves, with their content type; null for any other path. */
+export function sdkFileOf(pathname: string): { file: string; contentType: string } | null {
+  const m = /^\/sdk\/(hallwaytest-[a-z-]+-\d+\.\d+\.\d+\.tgz|HallwayTestKit-\d+\.\d+\.\d+\.(?:xcframework\.zip|podspec))$/.exec(pathname);
+  if (!m) return null;
+  const file = m[1];
+  const contentType = file.endsWith(".tgz") ? "application/gzip" : file.endsWith(".zip") ? "application/zip" : "text/plain; charset=utf-8";
+  return { file, contentType };
+}
+
+const stepSchema = z.object({
+  action: z.enum(["run", "edit", "check", "ask_user"]).describe("run: a command in the project root. edit: create or change a file. check: verify the result without a device. ask_user: stop and ask before doing it."),
+  title: z.string(),
+  onlyIf: z.string().optional().describe("Skip the step unless this holds."),
+  run: z.string().optional(),
+  file: z.string().optional(),
+  ifMissing: z.string().optional().describe("The whole file to create when it does not exist yet."),
+  changes: z.array(z.object({ where: z.string(), code: z.string() })).optional().describe("Merges into the existing file, in order."),
+  keep: z.string().optional().describe("What must stay as it is in the existing file."),
+  example: z.string().optional().describe("How the file can look afterwards, for reference."),
+  checks: z.array(z.string()).optional(),
+  note: z.string().optional(),
+});
+export type SetupStep = z.infer<typeof stepSchema>;
+
+export const setupResultSchema = {
+  app: z.object({ appKey: z.string(), name: z.string(), created: z.boolean(), urlScheme: z.string().nullable() }),
+  endpoint: z.string(),
+  sdk: z.object({ package: z.string(), version: z.string(), url: z.string() }),
+  recordings: z.object({ count: z.number(), lastAt: z.string().nullable(), page: z.string() }),
+  instructions: z.string(),
+  requirements: z.array(z.string()),
+  steps: z.array(stepSchema),
+  afterFirstRecording: z.array(z.string()),
+};
+
+export const SETUP_MOBILE_SDK_TOOL = {
+  title: "Set Up Mobile SDK",
+  description: `Installs the Hallway Test SDK in the user's React Native, Expo or native iOS (Swift) app, so the user and their team can record sessions of the app themselves and Hallway Test's testers can record usability tests of it (screen video, voice, taps, screens, network, logs, crashes), for audits with the mobile_* tools. Use when the user asks to set up Hallway Test, to record or audit their own mobile app, or to test a mobile app and the project does not have the SDK yet (${SDK_PACKAGE} in package.json, or the ${IOS_SDK_POD} pod), when list_mobile_apps is empty, or when create_usability_task needs an appKey the user does not have.
+
+A native iOS app (an .xcodeproj or .xcworkspace and no react-native in package.json) is framework ios-native. Before calling, find the app target's name (the .xcodeproj's name is usually the same), whether the app is SwiftUI (an @main struct conforming to App) or UIKit (an AppDelegate, with a SceneDelegate when it uses scenes), the target's Info.plist (or that it has none because Xcode generates it), the URL scheme (CFBundleURLTypes) and the bundle ID (PRODUCT_BUNDLE_IDENTIFIER), and pass them as iosTarget (and iosScheme when the scheme that builds the app has another name), iosDeploymentTarget, uiFramework, entryFile (the App struct's file or AppDelegate.swift), sceneDelegateFile, infoPlist, urlScheme and appId (testerAppId when a tester configuration already exists). The pod is added through CocoaPods (a Podfile is created when there is none). For ios-native leave out platforms (always iOS), router, packageManager, buildSystem and buildTargets: those are for React Native and Expo.
+
+Before calling, read the project's package.json (an expo dependency means framework expo; expo-router or @react-navigation/native sets router; the lockfile sets packageManager), the Expo config (app.json or app.config.ts/js: scheme) and the root component file (for expo-router the root _layout.tsx, which may be under src/app), and pass it as entryFile.
+
+The result is a plan with the endpoint and app key filled in. If you can edit files and run commands, apply it right away in order, without pasting it to the user first: run the run steps, make the edit steps (merge into existing files, keep what the step says to keep), then run the check step and fix what fails. Ask the user before every ask_user step (pod install, native builds). If you cannot edit the user's files, give the user the steps as instructions.
+
+For tester builds (TestFlight, Play testing tracks), also read how the project builds releases and pass buildSystem: eas when eas.json builds them, fastlane when fastlane/Fastfile does (also when CI only runs a fastlane lane), ci-custom for another CI script (buildspec*.yml, .github/workflows/*, bitrise.yml, codemagic.yaml), local when they are built by hand. Pass the EAS profiles, fastlane lanes or CI jobs that build releases as buildTargets. For Expo, pass appId (ios.bundleIdentifier or android.package from the Expo config), and testerAppId when the config already picks a separate ID for tester builds.
+
+Pass appKey to set up an existing app from list_mobile_apps, or appName to create a new app key. Without either, the account's only app is used. After the user records a test, call again with the same appKey: recordings.count shows whether the upload arrived.`,
+  inputSchema: {
+    framework: z.enum(["expo", "react-native", "ios-native"]).describe("expo when package.json depends on expo, react-native for a bare React Native app, ios-native for a Swift or Objective-C iOS app without React Native."),
+    router: z.enum(["expo-router", "react-navigation", "none"]).optional().describe("The app's navigation library, so recordings name each screen. expo-router when package.json has expo-router, react-navigation for @react-navigation/native."),
+    entryFile: z.string().min(1).max(200).optional().describe("Path from the project root to the file that renders the app's root: the root _layout.tsx for expo-router (app/_layout.tsx or src/app/_layout.tsx), otherwise the root component (usually App.tsx). ios-native: the file with the @main App struct (SwiftUI) or AppDelegate.swift (UIKit)."),
+    iosTarget: z.string().min(1).max(100).optional().describe("ios-native: the app target's name in Xcode (usually the .xcodeproj's name). The Podfile's target block and the build check use it."),
+    uiFramework: z.enum(["swiftui", "uikit"]).optional().describe("ios-native: swiftui when the app starts from an @main struct conforming to App, uikit when it starts from an AppDelegate (default swiftui)."),
+    sceneDelegateFile: z.string().min(1).max(200).optional().describe("ios-native, UIKit: the SceneDelegate's file when the app uses scenes (UIApplicationSceneManifest in Info.plist)."),
+    infoPlist: z.string().min(1).max(200).optional().describe("ios-native: path to the app target's Info.plist file (its INFOPLIST_FILE build setting), also when Xcode generates the rest (GENERATE_INFOPLIST_FILE together with INFOPLIST_FILE: the file's keys are merged in). generated only when the target has no INFOPLIST_FILE at all."),
+    iosDeploymentTarget: z.string().regex(/^\d+(\.\d+)?$/).optional().describe("ios-native: the app target's deployment target (IPHONEOS_DEPLOYMENT_TARGET, e.g. 16.0); a new Podfile uses it when it is above 15.1."),
+    iosScheme: z.string().min(1).max(100).optional().describe("ios-native: the Xcode scheme that builds the app, when it is not named like iosTarget (xcodebuild -list shows the schemes)."),
+    platforms: z.array(z.enum(["ios", "android"])).min(1).optional().describe("Platforms to set up (default both)."),
+    appKey: z.string().min(1).optional().describe("An existing app key from list_mobile_apps."),
+    appName: z.string().min(1).max(80).optional().describe("Creates a new app key with this name when appKey is not given. Use the app's display name from app.json or the user."),
+    urlScheme: z.string().min(1).max(64).optional().describe("The app's URL scheme without ://, from scheme in the Expo config or the iOS/Android config. Lets testers start a recording for a task from a link."),
+    packageManager: z.enum(["npm", "yarn", "pnpm", "bun"]).optional().describe("From the project's lockfile (default npm)."),
+    testerBuilds: z.boolean().optional().describe("Whether testers install a release build (TestFlight, Play internal testing), which needs the SDK linked into release. Default: true when platforms include ios, because Hallway Test's iOS testers always install from TestFlight; otherwise false. Pass false only when the user says every tester installs a debug build from the developer's machine."),
+    buildSystem: z.enum(["eas", "fastlane", "ci-custom", "local"]).optional().describe("How release builds are made: eas (eas.json), fastlane (fastlane/Fastfile, also when CI runs a lane), ci-custom (buildspec*.yml, .github/workflows/*, bitrise.yml, codemagic.yaml without fastlane), local (by hand). Default eas for Expo, local for bare React Native."),
+    buildTargets: z.array(z.string().min(1).max(80)).max(20).optional().describe("The EAS profiles, fastlane lanes or CI jobs that build releases, as named in the project (e.g. internal, production, apk_dev)."),
+    appId: z.string().min(1).max(155).optional().describe("Expo: the store build's ios.bundleIdentifier (or android.package), used to propose a tester app ID. ios-native: the app's bundle ID (PRODUCT_BUNDLE_IDENTIFIER of the Release configuration)."),
+    testerAppId: z.string().min(1).max(155).optional().describe("Expo: the bundle ID / application ID tester builds already use, when the app config picks a separate one for them. ios-native: the bundle ID of a build configuration that already exists for tester builds; only that bundle ID then records in release builds (without it, every release build of the app records, App Store builds included)."),
+    sameAppId: z.boolean().optional().describe("Expo: true when the user decided tester builds keep the store app ID. The SDK is then switched on with HALLWAYTEST_IN_RELEASE=1 instead of release.bundleIds. Pass it only after the user said so. Not used for ios-native, where release builds record by default."),
+  },
+  outputSchema: setupResultSchema,
+} as const;
+
+type Framework = "expo" | "react-native" | "ios-native";
+type Router = "expo-router" | "react-navigation" | "none";
+
+export type SetupArgs = {
+  framework: Framework;
+  router?: Router;
+  entryFile?: string;
+  platforms?: MobilePlatform[];
+  appKey?: string;
+  appName?: string;
+  urlScheme?: string;
+  packageManager?: "npm" | "yarn" | "pnpm" | "bun";
+  testerBuilds?: boolean;
+  buildSystem?: BuildSystem;
+  buildTargets?: string[];
+  appId?: string;
+  testerAppId?: string;
+  sameAppId?: boolean;
+  iosTarget?: string;
+  iosScheme?: string;
+  iosDeploymentTarget?: string;
+  uiFramework?: "swiftui" | "uikit";
+  sceneDelegateFile?: string;
+  infoPlist?: string;
+};
+
+type BuildSystem = "eas" | "fastlane" | "ci-custom" | "local";
+
+/** The first SDK version whose Expo plugin takes release.bundleIds. */
+const RELEASE_BY_APP_ID = [0, 2, 0];
+const atLeast = (version: string, minimum: number[]) => {
+  const parts = version.split(".").map(Number);
+  const i = minimum.findIndex((part, j) => part !== parts[j]);
+  return i < 0 || parts[i] > minimum[i];
+};
+
+export type SetupEnv = { DB: D1DatabaseLike; MOBILE_FILES?: Pick<R2Bucket, "list"> };
+
+/** The newest SDK tarball in the bucket, or null when none has been uploaded. */
+export async function latestSdk(bucket: Pick<R2Bucket, "list">): Promise<{ file: string; version: string } | null> {
+  return newest(bucket, "sdk/hallwaytest-react-native-", SDK_FILE);
+}
+
+/** The newest native iOS SDK podspec in the bucket, or null when none has been uploaded. */
+export async function latestIosSdk(bucket: Pick<R2Bucket, "list">): Promise<{ file: string; version: string } | null> {
+  return newest(bucket, "sdk/HallwayTestKit-", IOS_SDK_FILE);
+}
+
+async function newest(bucket: Pick<R2Bucket, "list">, prefix: string, pattern: RegExp): Promise<{ file: string; version: string } | null> {
+  let best: { file: string; version: string; parts: number[] } | null = null;
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, cursor });
+    for (const object of page.objects) {
+      const match = pattern.exec(object.key);
+      if (!match) continue;
+      const parts = match.slice(2).map(Number);
+      const newer = !best || (() => {
+        const i = parts.findIndex((part, j) => part !== best!.parts[j]);
+        return i >= 0 && parts[i] > best!.parts[i];
+      })();
+      if (newer) best = { file: match[1], version: parts.join("."), parts };
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return best && { file: best.file, version: best.version };
+}
+
+/**
+ * `canCreate` is false when the caller's grant does not cover creating an app key; then only an
+ * existing key can be set up.
+ */
+export async function setupMobileSdk(env: SetupEnv, ownerKey: string, origin: string, args: SetupArgs, canCreate: boolean): Promise<CallToolResult> {
+  const native = args.framework === "ios-native";
+  if (native && args.platforms?.some((p) => p !== "ios")) return failure("framework ios-native is an iOS app: pass platforms [\"ios\"] or leave platforms out. An Android app needs its own setup.");
+  // Before touching the app key: without a package to install there is nothing to set up.
+  const latest = native ? latestIosSdk : latestSdk;
+  const sdk = env.MOBILE_FILES ? await latest(env.MOBILE_FILES).catch(() => null) : null;
+  if (!sdk) return failure(`The Hallway Test ${native ? "iOS SDK" : "SDK package"} is not available on this server yet, so it cannot be installed. Nothing was changed. Tell the user to contact Hallway Test support; do not install the SDK from another source.`);
+
+  const apps = createMobileAppStore(env.DB);
+  const platforms = native ? (["ios"] as MobilePlatform[]) : args.platforms?.length ? [...new Set(args.platforms)] : (["ios", "android"] as MobilePlatform[]);
+
+  let app: MobileApp | null;
+  let created = false;
+  if (args.appKey) {
+    app = await apps.get(ownerKey, args.appKey);
+    if (!app || app.revokedAt) return failure("appKey is not one of this account's live app keys. Call list_mobile_apps, or pass appName instead to create a new key.");
+  } else if (args.appName) {
+    if (!canCreate) return failure("Creating an app key needs the tests:dispatch scope. Ask the user to create one on the Mobile apps page and pass it as appKey.");
+    const fields = validateMobileApp({ name: args.appName, platform: platforms.length === 1 ? platforms[0] : null, urlScheme: args.urlScheme ?? null });
+    if ("error" in fields) return failure(`${fields.error}. No app key was created.`);
+    app = await apps.create(ownerKey, { name: fields.name!, platform: fields.platform ?? null, urlScheme: fields.urlScheme ?? null });
+    created = true;
+  } else {
+    const live = (await apps.list(ownerKey)).filter((a) => !a.revokedAt);
+    if (live.length !== 1) {
+      return failure(live.length
+        ? `This account has ${live.length} apps: ${live.map((a) => `${a.name} (${a.appKey})`).join(", ")}. Ask the user which one this project is and call again with its appKey, or pass appName for a new one.`
+        : "This account has no app key yet. Call again with appName set to the app's name to create one.");
+    }
+    app = live[0];
+  }
+
+  // A scheme given now fills in a key that was created without one, so tasks get start links.
+  if (!created && args.urlScheme && !app.urlScheme) {
+    const fields = validateMobileApp({ urlScheme: args.urlScheme }, true);
+    if (!("error" in fields)) app = (await apps.update(ownerKey, app.appKey, { urlScheme: fields.urlScheme ?? null })) ?? app;
+  }
+
+  if (native) {
+    const podspecUrl = `${origin}/sdk/${sdk.file}`;
+    const plan = {
+      app: { appKey: app.appKey, name: app.name, created, urlScheme: app.urlScheme },
+      endpoint: origin,
+      sdk: { package: IOS_SDK_POD, version: sdk.version, url: podspecUrl },
+      recordings: { count: app.sessionCount, lastAt: app.lastSessionAt, page: `${origin}/app?view=apps` },
+      instructions: "Apply the steps in order in the user's project now: run steps are commands for the project root (the folder with the .xcodeproj), edit steps change one file (create it from ifMissing, or apply changes and keep what keep names), check verifies the result without a device. Ask the user before each ask_user step. Never edit project.pbxproj yourself: what lives there is an ask_user step (pod install changes it, which is expected). Without access to the user's files, give the user these steps as instructions.",
+      requirements: [
+        "iOS 15.1 or newer as the deployment target, Xcode 26 or newer, and CocoaPods (pod --version; install with brew install cocoapods or gem install cocoapods).",
+        "Video and microphone record on a real iPhone only; on the Simulator a session records everything else.",
+      ],
+      steps: iosNativeSteps({ ...args, origin, appKey: app.appKey, urlScheme: app.urlScheme ?? undefined, podspecUrl, sdkVersion: sdk.version }),
+      afterFirstRecording: [
+        "On the iPhone: tap ● Rec, allow screen recording (and the microphone), use the app, then tap ■.",
+        `Call setup_mobile_sdk again with appKey ${app.appKey}: recordings.count goes up once the upload finishes. The recording opens at ${origin}/sessions/<id>.`,
+        "No ● Rec button means HallwayTest.configure did not run, the app was built from the .xcodeproj instead of the .xcworkspace (so without the pod), or it is a release build whose bundle ID is not in releaseBundleIds.",
+      ],
+    };
+    return { content: [{ type: "text", text: renderPlan(plan, "swift") }], structuredContent: plan };
+  }
+
+  const tarballUrl = `${origin}/sdk/${sdk.file}`;
+  const plan = {
+    app: { appKey: app.appKey, name: app.name, created, urlScheme: app.urlScheme },
+    endpoint: origin,
+    sdk: { package: SDK_PACKAGE, version: sdk.version, url: tarballUrl },
+    recordings: { count: app.sessionCount, lastAt: app.lastSessionAt, page: `${origin}/app?view=apps` },
+    instructions: "Apply the steps in order in the user's project now: run steps are commands for the project root, edit steps change one file (create it from ifMissing, or apply changes and keep what keep names), check verifies the result without a device. Ask the user before each ask_user step. Without access to the user's files, give the user these steps as instructions.",
+    requirements: [
+      "React Native 0.79 or newer with the New Architecture (the default since 0.76; check that newArchEnabled is not false).",
+      ...(args.framework === "expo" ? ["Expo SDK 53 or newer, run as a development build. Expo Go cannot load the SDK."] : []),
+      ...(platforms.includes("ios") ? ["iOS 15.1 or newer and a Mac with Xcode to build; video records on a real iPhone only, not the Simulator."] : []),
+      ...(platforms.includes("android") ? ["Android minSdk 24; screen video needs Android 8.0 or newer."] : []),
+    ],
+    steps: setupSteps({ ...args, platforms, origin, appKey: app.appKey, tarballUrl, sdkVersion: sdk.version }),
+    afterFirstRecording: [
+      "On a device: tap ● Rec, allow screen recording (and the microphone), use the app, then tap ■.",
+      `Call setup_mobile_sdk again with appKey ${app.appKey}: recordings.count goes up once the upload finishes. The recording opens at ${origin}/sessions/<id>.`,
+      `No ● Rec button means the native app was not rebuilt after installing, the build is a release build without the SDK (for a tester build: ${args.framework === "expo" && atLeast(sdk.version, RELEASE_BY_APP_ID) ? "its app ID is not in release.bundleIds, or " : ""}HALLWAYTEST_IN_RELEASE was not set where pod install and Gradle ran), or the app runs in Expo Go.`,
+    ],
+  };
+  return { content: [{ type: "text", text: renderPlan(plan) }], structuredContent: plan };
+}
+
+/** The plan itself, separate from the key lookup so it can be tested on its own. */
+export function setupSteps(input: SetupArgs & { platforms: MobilePlatform[]; origin: string; appKey: string; tarballUrl: string; sdkVersion: string }): SetupStep[] {
+  const { framework, platforms, origin, appKey } = input;
+  const expo = framework === "expo";
+  const router: Router = input.router ?? "none";
+  const ios = platforms.includes("ios");
+  const android = platforms.includes("android");
+  const packageManager = input.packageManager ?? "npm";
+  const add = { npm: "npm install", yarn: "yarn add", pnpm: "pnpm add", bun: "bun add" }[packageManager];
+  const steps: SetupStep[] = [];
+
+  // Tester builds. With SDK 0.2.0+ an Expo app switches the SDK on by app ID (release.bundleIds), decided at
+  // prebuild; older SDKs, bare apps and tester builds that keep the store ID use HALLWAYTEST_IN_RELEASE=1.
+  const testerBuilds = input.testerBuilds ?? ios;
+  const buildSystem: BuildSystem = input.buildSystem ?? (expo ? "eas" : "local");
+  const byAppId = testerBuilds && expo && !input.sameAppId && atLeast(input.sdkVersion, RELEASE_BY_APP_ID);
+  const testerId = input.testerAppId ?? (input.appId ? `${input.appId}.testers` : "<tester app ID>");
+  const targets = [...new Set(input.buildTargets ?? [])];
+  const tester: Tester = {
+    buildSystem,
+    // Without an explicit buildSystem the EAS steps are conditional and local commands are offered too.
+    guessed: !input.buildSystem,
+    variable: byAppId ? { name: "APP_VARIANT", value: "testers" } : { name: "HALLWAYTEST_IN_RELEASE", value: "1" },
+    byAppId,
+    testerId,
+    target: targets.length === 1 ? targets[0] : undefined,
+    chosen: targets.length > 1,
+    expo,
+    ios,
+    android,
+  };
+
+  steps.push({
+    action: "run",
+    title: "Install the package",
+    // name@url works the same in npm, yarn (classic and berry), pnpm and bun.
+    run: `${add} ${SDK_PACKAGE}@${input.tarballUrl}`,
+    note: "The SDK is installed from Hallway Test's server, not from the npm registry. The URL goes into package.json and the lockfile, so CI and other machines install the same version.",
+  });
+
+  // A lockfile written by a newer package manager than the CI's can fail its frozen install (a customer's local
+  // npm 11 wrote one that EAS's npm ci rejected), and that only shows up in the first CI build.
+  const frozen = {
+    npm: "npx npm@<CI npm version> ci --dry-run",
+    yarn: "npx yarn@<CI yarn version> install --frozen-lockfile (Yarn 1) or yarn install --immutable (Yarn 2+, version from packageManager in package.json)",
+    pnpm: "npx pnpm@<CI pnpm version> install --frozen-lockfile",
+    bun: "bun install --frozen-lockfile (with the CI's bun version)",
+  }[packageManager];
+  const reinstall = { npm: "npx npm@<CI npm version> install", yarn: "yarn install with that yarn version", pnpm: "npx pnpm@<CI pnpm version> install", bun: "bun install with that bun version" }[packageManager];
+  steps.push({
+    action: "check",
+    title: "Check the lockfile against the CI's package manager",
+    onlyIf: "the project is built in CI or on EAS, which install with a frozen lockfile (npm ci, --frozen-lockfile, --immutable)",
+    checks: [
+      `Find the version CI uses. EAS: the npm that comes with the profile's node in eas.json (build.<profile>.node), otherwise the build image's default; a yarn / pnpm / bun field in the profile pins those. Other CI: .nvmrc or .node-version, engines in package.json, packageManager in package.json, or the Node / runtime version in the CI config (buildspec runtime-versions, actions/setup-node).`,
+      `Run ${frozen}. It must pass.`,
+      `If it reports the lockfile out of sync with package.json, reinstall with that version (${reinstall}) and commit the lockfile.`,
+    ],
+  });
+
+  // Native config.
+  if (expo) {
+    if (byAppId && !input.testerAppId) {
+      steps.push({
+        action: "ask_user",
+        title: "Choose an app ID for tester builds",
+        file: "app.config.js (create it next to app.json if the project has only app.json; a dynamic config gets app.json's contents as config)",
+        changes: [{
+          where: "the config the file returns: pick the IDs from an env variable",
+          code: `const testers = process.env.APP_VARIANT === 'testers';\n// ios.bundleIdentifier and android.package:\nbundleIdentifier: testers ? '${testerId}' : '${input.appId ?? "<store app ID>"}',\npackage: testers ? '${testerId}' : '${input.appId ?? "<store app ID>"}',`,
+        }],
+        keep: "The store build's IDs exactly as they are when APP_VARIANT is not set, and the rest of the config.",
+        example: `module.exports = ({ config }) => {\n  const testers = process.env.APP_VARIANT === 'testers';\n  return {\n    ...config,\n    ios: { ...config.ios, bundleIdentifier: testers ? '${testerId}' : config.ios.bundleIdentifier },\n    android: { ...config.android, package: testers ? '${testerId}' : config.android.package },\n  };\n};`,
+        note: [
+          `Ask the user before changing anything: propose ${testerId} as the ID of the builds testers install, chosen in app.config.js from APP_VARIANT. The SDK is then linked into release builds with that ID only, so a store build cannot contain it.`,
+          ios ? "A new iOS bundle ID needs its own app in App Store Connect (and its own TestFlight), plus signing for it." : "",
+          android ? "A new Android application ID needs its own Play Console app (internal testing track) or Firebase App Distribution." : "",
+          "If iOS and Android use different store IDs, give each its own tester ID and list both in release.bundleIds.",
+          "If the user wants tester builds to keep the store app ID, call setup_mobile_sdk again with sameAppId: true; the plan then uses HALLWAYTEST_IN_RELEASE=1 instead.",
+        ].filter(Boolean).join(" "),
+      });
+    }
+    const entry = byAppId
+      ? `["${SDK_PACKAGE}", { "release": { "bundleIds": ["${testerId}"] } }]`
+      : `"${SDK_PACKAGE}"`;
+    steps.push({
+      action: "edit",
+      title: "Add the config plugin",
+      file: "app.json",
+      changes: [{
+        where: byAppId
+          ? `expo.plugins: append as the last entry (create the array if there is none). If an entry for "${SDK_PACKAGE}" exists, merge release.bundleIds into its options instead`
+          : "expo.plugins: append as the last entry (create the array if there is none)",
+        code: entry,
+      }],
+      keep: byAppId
+        ? "Every existing plugin with its options, the SDK entry's own options (microphone, ios) and the rest of the config."
+        : "Every existing plugin with its options, and the rest of the config.",
+      note: [
+        "When the project has app.config.ts or app.config.js, add the entry to the plugins array that file returns instead (app.json is enough only when that file passes config.plugins through).",
+        byAppId ? `Use the tester app ID the user agreed to. At expo prebuild the plugin compares ios.bundleIdentifier and android.package with release.bundleIds and links the SDK into release builds only on a match; the prebuild log prints one line per platform saying which way it went.` : "",
+        `To record without the microphone, add "microphone": false to the options (["${SDK_PACKAGE}", { "microphone": false }]). The plugin adds the iOS microphone text; Android needs nothing.`,
+      ].filter(Boolean).join(" "),
+    });
+  } else if (ios) {
+    steps.push({
+      action: "edit",
+      title: "Add the microphone text on iOS",
+      file: "ios/<AppName>/Info.plist (the folder with AppDelegate)",
+      changes: [{ where: "inside the top-level <dict>, unless NSMicrophoneUsageDescription is already there", code: "<key>NSMicrophoneUsageDescription</key>\n<string>Test sessions record the microphone together with the screen, so your comments while testing can be heard.</string>" }],
+      keep: "Every other key. An existing NSMicrophoneUsageDescription stays as it is.",
+      note: "Autolinking does the rest: nothing goes into AppDelegate, Podfile, Gradle files or MainApplication.",
+    });
+  }
+
+  // Code.
+  const entry = input.entryFile ?? (router === "expo-router" ? "app/_layout.tsx (or src/app/_layout.tsx)" : expo ? "App.tsx (the root component the entry point registers)" : "App.tsx (the component index.js registers)");
+  const configure = `HallwayTest.configure({\n  endpoint: '${origin}',\n  appKey: '${appKey}',\n});`;
+  const track = router === "expo-router"
+    ? "const navigationRef = useNavigationContainerRef();\nuseEffect(() => HallwayTest.trackNavigation(navigationRef, { router: 'expo-router' }), [navigationRef]);"
+    : "const navigationRef = useNavigationContainerRef();\nuseEffect(() => HallwayTest.trackNavigation(navigationRef), [navigationRef]);";
+  const imports = [
+    `import { HallwayTest, HallwayTestButton, HallwayTestProvider } from '${SDK_PACKAGE}';`,
+    ...(router === "none" ? [] : ["import { useEffect } from 'react';"]),
+    ...(router === "expo-router" ? ["import { useNavigationContainerRef } from 'expo-router';"] : []),
+    ...(router === "react-navigation" ? ["import { useNavigationContainerRef } from '@react-navigation/native';"] : []),
+  ];
+  const existing = router === "expo-router" ? "<Stack />" : router === "react-navigation" ? "<NavigationContainer ref={navigationRef}>…</NavigationContainer>" : "<Main />";
+  steps.push({
+    action: "edit",
+    title: "Start the SDK and add the record button",
+    file: entry,
+    changes: [
+      { where: "imports at the top (merge names into an existing import from the same module)", code: imports.join("\n") },
+      { where: "file level, right after the imports and outside any component, so it runs once before the first render", code: configure },
+      ...(router === "none" ? [] : [{
+        where: router === "expo-router"
+          ? "first lines of the default-exported layout component, before any early return"
+          : "first lines of the component that renders NavigationContainer, before any early return",
+        code: track,
+      }]),
+      ...(router === "react-navigation" ? [{
+        where: "the existing NavigationContainer (or the component createStaticNavigation made): give it this ref. If it already has a ref, pass that ref to trackNavigation instead of creating one",
+        code: "ref={navigationRef}",
+      }] : []),
+      {
+        where: "the JSX the component finally returns: wrap all of it, whatever it is (Stack, Slot, Tabs, ThemeProvider, other providers)",
+        code: "<HallwayTestProvider>\n  {/* the JSX that was returned before */}\n  <HallwayTestButton />\n</HallwayTestProvider>",
+      },
+    ],
+    keep: "The component's name, its existing providers and navigators, hooks and early returns (such as return null while fonts load). Do not replace the file with the example.",
+    example: `${imports.join("\n")}
+
+${configure}
+
+export default function App() {${router === "none" ? "" : `\n  ${track.replace("\n", "\n  ")}\n`}
+  return (
+    <HallwayTestProvider>
+      ${existing}
+      <HallwayTestButton />
+    </HallwayTestProvider>
+  );
+}`,
+  });
+
+  if (router === "expo-router") {
+    const dir = input.entryFile?.includes("/") ? input.entryFile.slice(0, input.entryFile.lastIndexOf("/")) : null;
+    steps.push({
+      action: "edit",
+      title: "Keep expo-router away from Hallway Test links",
+      file: dir ? `${dir}/+native-intent.ts` : "app/+native-intent.ts (next to the root _layout.tsx)",
+      ifMissing: `import { isHallwayTestUrl } from '${SDK_PACKAGE}';
+
+export function redirectSystemPath({ path }: { path: string; initial: boolean }) {
+  return isHallwayTestUrl(path) ? null : path;
+}
+`,
+      changes: [
+        { where: "imports", code: `import { isHallwayTestUrl } from '${SDK_PACKAGE}';` },
+        { where: "first line inside redirectSystemPath", code: "if (isHallwayTestUrl(path)) return null;" },
+      ],
+      keep: "The file's own redirects after that line.",
+      note: "Links like <scheme>://hallwaytest/start?taskId=… start a recording; null stops expo-router from opening them as a screen.",
+    });
+  }
+
+  if (testerBuilds && tester.chosen) {
+    steps.push({
+      action: "ask_user",
+      title: "Ask which builds go to testers",
+      note: [
+        `Ask the user: "Which of these go to testers?" ${targets.join(", ")}. Only those get the tester steps below; every other one, and the store build above all, stays without the SDK.`,
+        storeWarning,
+      ].join(" "),
+    });
+  }
+  if (testerBuilds) {
+    const edit = testerBuildEdit(tester);
+    if (edit) steps.push(edit);
+  }
+
+  steps.push({
+    action: "edit",
+    title: "Let Jest load the package",
+    onlyIf: "the project runs Jest (a jest field in package.json or a jest.config.* file)",
+    file: "the Jest config",
+    changes: [{ where: "transformIgnorePatterns: add @hallwaytest to the packages it lets through", code: "node_modules/(?!(…existing entries…|@hallwaytest)/)" }],
+    keep: "The existing entries and the preset's patterns (jest-expo and react-native presets define their own; extend that list rather than dropping it).",
+    note: "The package is ESM. Under Jest the SDK is a no-op.",
+  });
+
+  steps.push({
+    action: "check",
+    title: "Check the setup",
+    checks: [
+      `package.json dependencies has "${SDK_PACKAGE}" pointing to ${input.tarballUrl}, and node_modules/${SDK_PACKAGE}/package.json has version ${input.sdkVersion}.`,
+      ...(expo ? [`npx expo config --type public --json lists "${SDK_PACKAGE}" in plugins (this also proves the config still loads).`] : []),
+      `${entry} has HallwayTest.configure at file level with endpoint '${origin}' and appKey '${appKey}', and the returned JSX is wrapped in <HallwayTestProvider> with <HallwayTestButton /> inside.`,
+      ...(router === "expo-router" ? ["+native-intent.ts next to the root _layout returns null for isHallwayTestUrl(path)."] : []),
+      ...(!expo && ios ? ["ios/<AppName>/Info.plist has NSMicrophoneUsageDescription."] : []),
+      ...(testerBuilds ? releaseChecks(tester) : []),
+      "When the project has a tsconfig.json: npx tsc --noEmit reports no errors in the files you changed.",
+    ],
+  });
+
+  const builds = [
+    ...(!expo && ios ? ["cd ios && pod install && cd .."] : []),
+    ...(ios ? [expo ? "npx expo run:ios --device" : "npx react-native run-ios --device"] : []),
+    ...(android ? [expo ? "npx expo run:android" : "npx react-native run-android"] : []),
+  ];
+  steps.push({
+    action: "ask_user",
+    title: "Rebuild the native app",
+    run: builds.join("\n"),
+    note: [
+      "Ask the user before running this: it compiles the native app, takes several minutes and needs a connected device. A JS reload is not enough, because the SDK is a native module.",
+      expo ? "Expo Go cannot run it; this makes a development build (with EAS: eas build --profile development)." : "",
+      ios ? "iOS needs a Mac with Xcode; video records on a real iPhone only." : "",
+      "By default the SDK is linked into debug builds only, so the store build stays free of it.",
+    ].filter(Boolean).join(" "),
+  });
+
+  if (testerBuilds) {
+    const { name, value } = tester.variable;
+    steps.push({
+      action: "ask_user",
+      title: `Build for testers (${[ios ? "TestFlight" : "", android ? "Play internal testing" : ""].filter(Boolean).join(", ")})`,
+      run: testerBuildCommands(tester).join("\n"),
+      note: [
+        "Ask the user before running it: it builds and may upload a release build.",
+        byAppId
+          ? `${name}=${value} selects the tester app ID (${testerId}) at expo prebuild, and the plugin links the SDK into that build's release configuration. The store build runs without the variable and keeps the store ID.`
+          : `${name}=${value} links the SDK into the release build testers install; leave it unset for the store build.`,
+        !byAppId && ios ? "On iOS pod install makes the choice, not the archive: run pod install again without the variable before archiving for the App Store." : "",
+        !byAppId && android ? "On Android delete android/build/generated/autolinking when switching between tester and store builds on the same machine." : "",
+        !byAppId ? "Give tester builds their own bundle ID / application ID if you can (for example com.acme.app.testers), so a build with the SDK cannot be promoted to the store." : "",
+      ].filter(Boolean).join(" "),
+    });
+    steps.push(builtAppCheck(tester));
+  }
+  return steps;
+}
+
+/**
+ * The native iOS plan. The SDK has its own release gate: it runs in debug builds (development-signed), and in a
+ * release build only when its bundle ID is in releaseBundleIds. By default the plan lists the app's own bundle ID, so
+ * recording works in every release build (TestFlight) without a separate tester app; keeping it out of the App Store
+ * build is left to the user, and the plan tells them so. A tester bundle ID the user already has (testerAppId) is
+ * listed instead, which keeps the store build inert.
+ */
+export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: string; urlScheme?: string; podspecUrl: string; sdkVersion: string }): SetupStep[] {
+  const { origin, appKey, podspecUrl } = input;
+  const target = input.iosTarget ?? "<AppTarget>";
+  const swiftui = (input.uiFramework ?? "swiftui") === "swiftui";
+  const scheme = input.urlScheme;
+  const generatedPlist = !input.infoPlist || input.infoPlist === "generated";
+  const plist = generatedPlist ? null : input.infoPlist!;
+  const testerBuilds = input.testerBuilds ?? true;
+  const testerId = input.testerAppId;
+  const storeWarning = "While releaseBundleIds lists the app's own bundle ID, App Store builds record too (the ● Rec button shows for every user). Tell the user once: before an App Store release, remove the releaseBundleIds line (the SDK then runs in debug builds only) or remove the pod. Or give tester builds a bundle ID of their own and call setup_mobile_sdk again with it as testerAppId.";
+  const pod = `pod '${IOS_SDK_POD}', :podspec => '${podspecUrl}'`;
+  const app = input.iosTarget ?? "<App>";
+  const atLeast151 = (v?: string) => (v && Number(v.split(".")[0]) * 100 + Number(v.split(".")[1] ?? 0) > 1501 ? v : "15.1");
+  const platform = atLeast151(input.iosDeploymentTarget);
+  const steps: SetupStep[] = [];
+
+  steps.push({
+    action: "edit",
+    title: "Add the pod",
+    file: "Podfile (next to the .xcodeproj)",
+    ifMissing: `platform :ios, '${platform}'\n\ntarget '${target}' do\n  use_frameworks!\n  ${pod}\nend\n`,
+    changes: [{ where: `inside the target '${target}' do … end block, after the pods already there`, code: pod }],
+    keep: "In an existing Podfile: the other pods, their versions and its linkage settings. If it has no use_frameworks!, do not add one: it changes how the other pods link, and the SDK is a prebuilt framework that CocoaPods embeds either way. (A new Podfile gets use_frameworks!, as above.)",
+    note: `The pod comes from Hallway Test's server, not from the CocoaPods trunk: the podspec URL pins version ${input.sdkVersion}, and Podfile.lock records its checksum. A new Podfile's platform :ios should be the app target's deployment target (IPHONEOS_DEPLOYMENT_TARGET) when that is higher than 15.1. If an existing Podfile sets platform :ios below 15.1, ask the user before raising it (the SDK needs iOS 15.1).`,
+  });
+  steps.push({
+    action: "ask_user",
+    title: "Install the pod",
+    run: "pod install",
+    note: `Ask the user before running it: it downloads the SDK and, in a project that had no Podfile, creates ${app}.xcworkspace. From then on the app is opened and built from the .xcworkspace, not the .xcodeproj (an existing Xcode window on the .xcodeproj must be closed and the workspace opened). pod install also adds its build phases and settings to project.pbxproj: that is expected, and the rule about not editing it is about your own edits. Commit the Podfile, Podfile.lock, the .xcworkspace and the changed project.pbxproj. Pods/ is either committed or listed in .gitignore, as the team prefers (CocoaPods supports both); a project new to CocoaPods usually ignores it.`,
+  });
+
+  const micText = "Test sessions record the microphone together with the screen, so your comments while testing can be heard.";
+  if (plist) {
+    steps.push({
+      action: "edit",
+      title: "Add the microphone text and the URL scheme to Info.plist",
+      file: plist,
+      changes: [
+        { where: "inside the top-level <dict>, unless NSMicrophoneUsageDescription is already there", code: `<key>NSMicrophoneUsageDescription</key>\n<string>${micText}</string>` },
+        ...(scheme ? [{
+          where: `inside the top-level <dict>, unless CFBundleURLTypes already lists the scheme ${scheme} (then nothing to do; if CFBundleURLTypes exists without it, add the <dict> to its array)`,
+          code: `<key>CFBundleURLTypes</key>\n<array>\n  <dict>\n    <key>CFBundleURLSchemes</key>\n    <array><string>${scheme}</string></array>\n  </dict>\n</array>`,
+        }] : []),
+      ],
+      keep: "Every other key. An existing NSMicrophoneUsageDescription stays as it is.",
+      note: "Without NSMicrophoneUsageDescription the SDK records no audio (asking for the microphone without it would crash the app).",
+    });
+  } else {
+    steps.push({
+      action: "ask_user",
+      title: "Add the microphone text and the URL scheme in Xcode",
+      note: [
+        `The target's Info.plist is generated by Xcode, and its keys live in project.pbxproj, which you must not edit. Ask the user to do it in Xcode: select the ${target} target ▸ Info tab ▸ Custom iOS Target Properties ▸ +, add "Privacy - Microphone Usage Description" with the text "${micText}".`,
+        scheme ? `If URL Types (further down the Info tab) has no entry with the scheme ${scheme}, add one with URL Schemes: ${scheme}.` : "",
+        "If the target does have an Info.plist file (INFOPLIST_FILE in Build Settings), edit that file instead.",
+      ].filter(Boolean).join(" "),
+    });
+  }
+
+  const releaseIds = !testerBuilds ? "" : testerId
+    ? `,\n  releaseBundleIds: ["${testerId}"]`
+    : `,\n  // Records in release builds (TestFlight) too. Remove this line before an App Store release.\n  releaseBundleIds: [Bundle.main.bundleIdentifier ?? ""]`;
+  const releaseNote = !testerBuilds ? "" : testerId
+    ? ` Release builds record only with the bundle ID ${testerId}; the App Store build stays inert.`
+    : ` releaseBundleIds lists the app's own bundle ID, so release builds (TestFlight) record too. ${storeWarning}`;
+  const configure = `HallwayTest.configure(.init(\n  endpoint: URL(string: "${origin}")!,\n  appKey: "${appKey}"${releaseIds}))`;
+  if (swiftui) {
+    const entry = input.entryFile ?? "the file with the @main App struct (often <App>App.swift)";
+    steps.push({
+      action: "edit",
+      title: "Start the SDK",
+      file: entry,
+      changes: [
+        { where: "imports at the top", code: "import HallwayTestKit" },
+        { where: "the App struct's init(): add one if it has none, otherwise put this first in it", code: configure },
+        ...(scheme ? [{
+          where: "the root view inside WindowGroup: add the modifier. If it already has .onOpenURL, call HallwayTest.handle(url) first in that closure and return when it is true",
+          code: ".onOpenURL { url in\n  if HallwayTest.handle(url) { return }\n  // the app's own link handling, if any\n}",
+        }] : []),
+      ],
+      keep: "The struct's name, its other properties and state, and the scene's existing modifiers. Do not replace the file with the example.",
+      example: `import HallwayTestKit\nimport SwiftUI\n\n@main\nstruct MyApp: App {\n  init() {\n    ${configure.replace(/\n/g, "\n    ")}\n  }\n\n  var body: some Scene {\n    WindowGroup {\n      ContentView()${scheme ? "\n        .onOpenURL { url in if HallwayTest.handle(url) { return } }" : ""}\n    }\n  }\n}`,
+      note: `The floating ● Rec button appears by itself; nothing else is needed at launch.${releaseNote}`,
+    });
+  } else {
+    const entry = input.entryFile ?? "AppDelegate.swift";
+    steps.push({
+      action: "edit",
+      title: "Start the SDK",
+      file: entry,
+      changes: [
+        { where: "imports at the top", code: "import HallwayTestKit" },
+        { where: "first line of application(_:didFinishLaunchingWithOptions:)", code: configure },
+        ...(scheme && !input.sceneDelegateFile ? [{
+          where: "application(_:open:options:): add it if missing; if it exists, put this first in it",
+          code: "if HallwayTest.handle(url) { return true }",
+        }] : []),
+      ],
+      keep: "Everything else the method does, and its return value.",
+      note: `The floating ● Rec button appears by itself.${releaseNote}`,
+    });
+    if (scheme && input.sceneDelegateFile) {
+      steps.push({
+        action: "edit",
+        title: "Pass Hallway Test links to the SDK",
+        file: input.sceneDelegateFile,
+        changes: [
+          { where: "imports at the top", code: "import HallwayTestKit" },
+          { where: "end of scene(_:willConnectTo:options:): a link that launched the app (cold start)", code: "for context in connectionOptions.urlContexts { HallwayTest.handle(context.url) }" },
+          { where: "scene(_:openURLContexts:): add it if missing; if it exists, put this first in it", code: "for context in URLContexts { HallwayTest.handle(context.url) }" },
+        ],
+        keep: "The window setup and the app's own link handling (HallwayTest.handle returns true for its own links, so those can be skipped).",
+      });
+    }
+  }
+
+  if (swiftui) {
+    steps.push({
+      action: "edit",
+      title: "Name the main SwiftUI screens",
+      file: "the views of the app's main screens (the root of each tab and each pushed screen)",
+      changes: [
+        { where: "each screen's content view, next to its .navigationTitle (inside a NavigationStack, not on the NavigationStack itself, which would cover the screens pushed onto it)", code: ".hallwayTestScreen(\"Checkout\")" },
+        { where: "screens that show one item: pass what identifies it as params (strings, numbers, booleans)", code: ".hallwayTestScreen(\"Order\", params: [\"id\": order.id])" },
+        { where: "important buttons and fields that have no identifier yet", code: ".accessibilityIdentifier(\"pay-button\")" },
+      ],
+      keep: "Existing accessibility identifiers and labels.",
+      note: "Optional but recommended: SwiftUI has no view controller per screen, so recordings show only the screens named here (UIKit screens are named by class automatically), and taps show the identifier of the control under the finger. Use the names people use for the screens. import HallwayTestKit in each file.",
+    });
+  }
+
+  const workspace = input.iosTarget ? `${input.iosTarget}.xcworkspace` : "<App>.xcworkspace";
+  const scheme_ = input.iosScheme ?? input.iosTarget ?? "<scheme>";
+  steps.push({
+    action: "check",
+    title: "Check the setup",
+    checks: [
+      `Podfile.lock lists ${IOS_SDK_POD} (${input.sdkVersion}), and Pods/${IOS_SDK_POD}/${IOS_SDK_POD}.xcframework exists.`,
+      plist ? `${plist} has NSMicrophoneUsageDescription${scheme ? ` and CFBundleURLTypes with the scheme ${scheme}` : ""} (plutil -lint passes).` : "",
+      `HallwayTest.configure runs at launch with endpoint "${origin}" and appKey "${appKey}"${!releaseIds ? "" : testerId ? ` and releaseBundleIds ["${testerId}"]` : " and releaseBundleIds [Bundle.main.bundleIdentifier ?? \"\"]"}.`,
+      scheme ? (swiftui ? "The root view's .onOpenURL calls HallwayTest.handle(url)." : input.sceneDelegateFile ? "The scene delegate passes connectionOptions.urlContexts and openURLContexts to HallwayTest.handle." : "application(_:open:options:) calls HallwayTest.handle(url).") : "",
+      `xcodebuild -workspace ${workspace} -scheme "${scheme_}" -destination 'generic/platform=iOS Simulator' -derivedDataPath build -quiet build succeeds (no device or signing needed), and build/Build/Products/Debug-iphonesimulator/${app}.app/Frameworks/${IOS_SDK_POD}.framework exists. Success is exit code 0: with -quiet a successful build prints nothing, and an "IDERunDestination: Supported platforms … is empty" line is harmless. If the scheme is not found, xcodebuild -list -workspace ${workspace} shows the schemes. When the project shares none (no xcshareddata/xcschemes), Xcode makes per-user schemes that CI does not see: tell the user to tick Shared on the app's scheme (Product ▸ Scheme ▸ Manage Schemes) if they build in CI. Add build/ to .gitignore if it is not ignored yet.`,
+    ].filter(Boolean),
+  });
+  steps.push({
+    action: "ask_user",
+    title: "Run on an iPhone",
+    note: `Ask the user to open ${workspace} in Xcode (not the .xcodeproj), pick their connected iPhone and press Run; the first time, Xcode may ask for a signing team on the ${target} target (a free Apple ID works for development). A development build runs the SDK; the ● Rec button appears over the app. Video and microphone need a real iPhone.`,
+  });
+  if (testerBuilds) {
+    const archive = testerId ? `build/${target}-testers.xcarchive` : `build/${target}.xcarchive`;
+    steps.push({
+      action: "ask_user",
+      title: "Build for testers (TestFlight)",
+      ...(testerId ? { onlyIf: `a build configuration or scheme with the bundle ID ${testerId} exists (ask the user which scheme archives it)` } : {}),
+      run: testerId
+        ? `xcodebuild -workspace ${workspace} -scheme "<the tester scheme>" archive -archivePath ${archive}`
+        : `xcodebuild -workspace ${workspace} -scheme "${scheme_}" -configuration Release archive -archivePath ${archive}`,
+      note: testerId
+        ? `Ask the user before running it: it archives a release build with the bundle ID ${testerId}, which then goes to TestFlight (Xcode Organizer ▸ Distribute App, or the user's fastlane lane). The App Store build keeps its own bundle ID, which is not in releaseBundleIds, so the SDK does nothing there: no swizzling, no button, no files.`
+        : `Ask the user before running it: it archives the usual release build, which then goes to TestFlight (Xcode Organizer ▸ Distribute App ▸ TestFlight, or the user's own lane). Testers see the ● Rec button in it. ${storeWarning}`,
+    });
+    steps.push({
+      action: "check",
+      title: "Check the first tester build",
+      onlyIf: "a tester build has finished",
+      checks: [
+        ...(testerId ? [`/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" ${archive}/Products/Applications/${app}.app/Info.plist prints ${testerId}.`] : []),
+        `${archive}/Products/Applications/${app}.app/Frameworks/${IOS_SDK_POD}.framework exists.`,
+        "Installed from TestFlight, the app shows the ● Rec button; if it does not, the device log has a \"[HallwayTest] not started: release build …\" line naming the bundle ID that is missing from releaseBundleIds.",
+      ],
+    });
+  }
+  return steps;
+}
+
+type Tester = {
+  buildSystem: BuildSystem;
+  guessed: boolean;
+  variable: { name: string; value: string };
+  byAppId: boolean;
+  testerId: string;
+  /** The one build target, when the caller passed exactly one. */
+  target?: string;
+  /** Several targets were passed, so the user picks the tester ones in an ask_user step. */
+  chosen: boolean;
+  expo: boolean;
+  ios: boolean;
+  android: boolean;
+};
+
+const storeWarning = "Look at what each tester build uploads to and warn the user when it reaches beyond internal testers: an external TestFlight group (upload_to_testflight / pilot with groups or distribute_external: true, or eas submit to a public group), or Play's production or open testing track (upload_to_play_store / supply with track production or beta). The SDK must only reach internal testers, and the store build must stay without it.";
+
+/** The one change per build system that marks a build as a tester build, before prebuild / pod install / Gradle. */
+function testerBuildEdit(t: Tester): SetupStep | null {
+  const { name, value } = t.variable;
+  const which = t.chosen ? "each lane the user chose for testers" : t.target ? `lane :${t.target}` : "the lane that builds for testers";
+  const job = t.chosen ? "each job the user chose for testers" : t.target ? `the ${t.target} job` : "the job that builds for testers";
+  const when = t.byAppId
+    ? "before expo prebuild runs, because the plugin picks the app ID there"
+    : "before pod install (cocoapods) and before Gradle, because both read it";
+
+  if (t.buildSystem === "eas") {
+    const env = `"env": { "${name}": "${value}" }`;
+    const profile = t.target ?? "testers";
+    return {
+      action: "edit",
+      title: "Mark the tester build in eas.json",
+      ...(t.guessed ? { onlyIf: "the project builds with EAS (it has eas.json, or the user builds with EAS); a local build gets the same through the variable in the build step" } : {}),
+      file: "eas.json",
+      ifMissing: `{\n  "build": {\n    "${profile}": {\n      "distribution": "store",\n      ${env}\n    }\n  }\n}\n`,
+      changes: [t.target || t.chosen
+        ? { where: `build.${t.target ?? "<profile>"}.env for ${t.target ? "this profile" : "each profile the user chose for testers"} (create env if it has none)`, code: `"${name}": "${value}"` }
+        : { where: "build: a new profile next to the existing ones", code: `"testers": {\n  "distribution": "store",\n  ${env}\n}` }],
+      keep: `The existing profiles and their env. The profile that builds for the store gets no ${name}.`,
+      note: t.byAppId
+        ? `With release.bundleIds the profile needs only the variable that selects the tester app ID (use the one app.config.* reads, ${name} here), not HALLWAYTEST_IN_RELEASE. Every EAS build starts from a clean checkout, so nothing else is needed. ${storeWarning}`
+        : `HALLWAYTEST_IN_RELEASE=1 links the SDK into release builds, which TestFlight and Play testing tracks need. ${storeWarning}`,
+    };
+  }
+  if (t.buildSystem === "fastlane") {
+    return {
+      action: "edit",
+      title: "Mark the tester build in the Fastfile",
+      file: "fastlane/Fastfile",
+      changes: [{ where: `first line of ${which}, ${when}`, code: `ENV["${name}"] = "${value}"` }],
+      keep: `The lanes' own steps. Store lanes do not set ${name}.`,
+      note: [
+        t.byAppId
+          ? `If expo prebuild runs before fastlane (for example in buildspec.yml or a CI step), set ${name}=${value} in that step's environment instead.`
+          : "If CI runs the lane (buildspec.yml, a GitHub workflow), the variable can go in the tester job's environment instead; it must be there for pod install and for Gradle.",
+        `ENV set in a lane stays set for the rest of that fastlane run, so a store lane run in the same invocation needs ENV.delete("${name}") first.`,
+        !t.byAppId && t.android ? "On a build machine that keeps its workspace, delete android/build/generated/autolinking before Gradle, because Gradle caches the previous choice." : "",
+        storeWarning,
+      ].filter(Boolean).join(" "),
+    };
+  }
+  if (t.buildSystem === "ci-custom") {
+    return {
+      action: "edit",
+      title: "Mark the tester build in CI",
+      file: `the CI config with ${job} (buildspec*.yml, .github/workflows/*.yml, bitrise.yml or codemagic.yaml)`,
+      changes: [{ where: `the environment of ${job}, at job level so every command in it sees the variable, ${when}`, code: `${name}: "${value}"` }],
+      keep: `The jobs' own steps. The job that builds for the store has no ${name}.`,
+      example: `# buildspec.yml (AWS CodeBuild)\nenv:\n  variables:\n    ${name}: "${value}"\n\n# .github/workflows/<file>.yml\njobs:\n  testers:\n    env:\n      ${name}: "${value}"`,
+      note: [
+        t.byAppId ? "It only has to be set when expo prebuild runs; the plugin decides there." : "It must be in the environment both where pod install runs and where Gradle runs; a job-level env covers both.",
+        storeWarning,
+      ].join(" "),
+    };
+  }
+  return null;
+}
+
+/** How to start a tester build for each build system. */
+function testerBuildCommands(t: Tester): string[] {
+  const { name, value } = t.variable;
+  const local = t.byAppId
+    ? [
+      ...(t.ios ? [`${name}=${value} npx expo prebuild -p ios`, "# prebuild runs pod install; then Product > Archive in Xcode and upload to TestFlight"] : []),
+      ...(t.android ? [`${name}=${value} npx expo prebuild -p android`, "cd android && ./gradlew bundleRelease && cd .."] : []),
+    ]
+    : [
+      ...(t.ios ? [...(t.expo ? ["npx expo prebuild -p ios"] : []), `cd ios && ${name}=${value} pod install && cd ..`, "# then Product > Archive in Xcode and upload to TestFlight"] : []),
+      ...(t.android ? [...(t.expo ? ["npx expo prebuild -p android"] : []), `cd android && ${name}=${value} ./gradlew bundleRelease && cd ..`] : []),
+    ];
+  const target = t.target ?? (t.chosen ? "<the chosen one>" : undefined);
+  switch (t.buildSystem) {
+    case "eas": {
+      const platform = t.ios && t.android ? "all" : t.ios ? "ios" : "android";
+      const eas = `eas build --profile ${target ?? "testers"} --platform ${platform}`;
+      return t.guessed && t.expo ? ["# With EAS:", eas, "# Or locally on a Mac:", ...local] : [eas];
+    }
+    case "fastlane":
+      return [`bundle exec fastlane ${[t.ios && t.android ? "<platform>" : "", target ?? "<tester lane>"].filter(Boolean).join(" ")}`];
+    case "ci-custom":
+      return [`# Start ${target ? `the ${target} job` : "the tester job"} in CI (push to its branch or run it by hand)`];
+    default:
+      return local;
+  }
+}
+
+/**
+ * Checks, without building, that the SDK reaches release builds: with release.bundleIds the tester variant's app ID
+ * is in the list; with HALLWAYTEST_IN_RELEASE=1 autolinking lists the release configuration.
+ * An entry for the SDK in the app's own react-native.config.js replaces the SDK's default, both switches included.
+ */
+function releaseChecks(t: Tester): string[] {
+  const { name, value } = t.variable;
+  const platforms = [...(t.ios ? ["ios"] : []), ...(t.android ? ["android"] : [])];
+  const expected = (platform: string) => (platform === "ios" ? '"configurations" lists "Release"' : '"buildTypes" lists "release"');
+  const override = `If the app has its own react-native.config.js with an entry for "${SDK_PACKAGE}", that entry replaces the SDK's default and ${t.byAppId ? "release.bundleIds" : "the variable"} no longer works: add ${[t.ios ? '"Release" to ios.configurations' : "", t.android ? '"release" to android.buildTypes' : ""].filter(Boolean).join(" and ")} there for tester builds, or remove the entry.`;
+  if (t.byAppId) {
+    const ids = [t.ios ? "ios.bundleIdentifier" : "", t.android ? "android.package" : ""].filter(Boolean).join(" and ");
+    return [
+      `${name}=${value} npx expo config --type public --json: ${ids} is ${t.testerId}, and the "${SDK_PACKAGE}" plugin entry has release.bundleIds containing it. Without the variable ${ids} is the store ID, which is not in the list. In PowerShell set it first: $env:${name} = "${value}".`,
+      override,
+    ];
+  }
+  return [
+    ...platforms.map((platform) => {
+      const command = t.expo ? `npx expo-modules-autolinking react-native-config --platform ${platform} --json` : "npx react-native config";
+      return `${name}=${value} ${command}: dependencies["${SDK_PACKAGE}"].platforms.${platform}.${expected(platform)} (without the variable it lists only the debug one). In PowerShell set it first: $env:${name} = "${value}".`;
+    }),
+    override,
+  ];
+}
+
+/** Looks into the built app, since a wrong variable or app ID only shows there (or as a missing ● Rec button). */
+function builtAppCheck(t: Tester): SetupStep {
+  const cause = t.byAppId
+    ? `the tester build's app ID is not ${t.testerId} / not in release.bundleIds, or ${t.variable.name} was not set when expo prebuild ran`
+    : `HALLWAYTEST_IN_RELEASE was not set where ${[t.ios ? "pod install" : "", t.android ? "Gradle" : ""].filter(Boolean).join(" or ")} ran${t.android ? ", or Gradle reused a stale android/build/generated/autolinking" : ""}`;
+  return {
+    action: "check",
+    title: "Check the first tester build",
+    onlyIf: "a tester build has finished; use its artifact from EAS, the CI's artifacts or the local build output",
+    checks: [
+      ...(t.android ? [
+        "Android .apk: apkanalyzer dex packages --defined-only app-release.apk | grep ai.hallwaytest prints ai.hallwaytest.reactnative classes.",
+        "Android .aab: unzip -p app-release.aab 'base/dex/*.dex' | grep -c 'Lai/hallwaytest/reactnative' prints a number above 0.",
+      ] : []),
+      ...(t.ios ? ["iOS .ipa: unzip -q <App>.ipa -d ipa, then nm -U ipa/Payload/<App>.app/<App> | grep -E 'OBJC_CLASS_\\$_(HTCore|HallwayTestModule)' prints symbols."] : []),
+      ...(t.byAppId ? [`Build log: the prebuild prints "[@hallwaytest/react-native] <platform>: ${t.testerId} is in release.bundleIds, the SDK is linked into release builds" for each platform (with "is not in release.bundleIds" the build has no SDK).`] : []),
+      ...(t.ios ? ["Build log: pod install lists the HallwayTest pod. It does for store builds too (the pod is always installed for Debug); for Release, ios/Pods/Target Support Files/Pods-<App>/Pods-<App>.release.xcconfig must mention HallwayTest."] : []),
+      `The same commands on the store build print nothing${t.android ? " (the .aab count is 0)" : ""}. If the tester build has no SDK, ${cause}.`,
+    ],
+  };
+}
+
+/** The plan as text: what clients that only read content get, and what a human can follow. */
+function renderPlan(plan: { app: { appKey: string; name: string; created: boolean }; endpoint: string; sdk: { version: string; url: string }; recordings: { count: number }; instructions: string; requirements: string[]; steps: SetupStep[]; afterFirstRecording: string[] }, codeLang = "tsx"): string {
+  const fence = (code: string, lang: string) => `\`\`\`${lang}\n${code}\n\`\`\``;
+  const lang = (file = "") => (/\.json\b/.test(file) ? "json" : /\.plist\b/.test(file) ? "xml" : /Fastfile|Podfile/.test(file) ? "ruby" : /\.swift\b/.test(file) ? "swift" : /\.ya?ml\b/.test(file) ? "yaml" : codeLang);
+  const label = { run: "run", edit: "edit", check: "check", ask_user: "ask the user first" };
+  const lines = [
+    `# Hallway Test SDK ${plan.sdk.version} for ${plan.app.name}`,
+    `App key ${plan.app.appKey}${plan.app.created ? " (created now)" : ""}, endpoint ${plan.endpoint}, recordings so far: ${plan.recordings.count}.`,
+    plan.instructions,
+    "## Requirements",
+    ...plan.requirements.map((r) => `- ${r}`),
+    "## Steps",
+  ];
+  plan.steps.forEach((step, i) => {
+    lines.push(`### ${i + 1}. ${step.title} (${label[step.action]})`);
+    if (step.onlyIf) lines.push(`Only if ${step.onlyIf}.`);
+    if (step.file) lines.push(`File: ${step.file}`);
+    if (step.run) lines.push(fence(step.run, "sh"));
+    if (step.ifMissing) lines.push("If the file does not exist, create it:", fence(step.ifMissing.trimEnd(), lang(step.file)));
+    if (step.changes) {
+      if (step.ifMissing) lines.push("If it exists:");
+      for (const change of step.changes) lines.push(`- ${change.where}:`, fence(change.code, lang(step.file)));
+    }
+    if (step.keep) lines.push(`Keep: ${step.keep}`);
+    if (step.example) lines.push("For reference, a minimal file afterwards:", fence(step.example, lang(step.file)));
+    if (step.checks) lines.push(...step.checks.map((c) => `- ${c}`));
+    if (step.note) lines.push(step.note);
+  });
+  lines.push("## After the first recording", ...plan.afterFirstRecording.map((v) => `- ${v}`));
+  return lines.join("\n\n");
+}
+
+function failure(text: string): CallToolResult {
+  return { content: [{ type: "text", text }], isError: true };
+}

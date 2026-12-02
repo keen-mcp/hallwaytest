@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Install – Hallway Test</title>
+  <meta name="description" content="Add the Hallway Test MCP server to Claude Code, Cursor, VS Code, Claude or ChatGPT in one step." />
+  <meta name="theme-color" content="#F3F8FF" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon/icon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon/icon-16.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/favicon/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
+  <style>
+    :root {
+      --ground: #f3f8ff;
+      --surface: #ffffff;
+      --surface-soft: #f2f8ff;
+      --ink: #12233d;
+      --ink-dim: #4a5a72;
+      --ink-faint: #6f7d92;
+      --line: #dbe5f3;
+      --accent: #d6262c;
+      --code-bg: #eef4fd;
+      --info: #2457c5;
+      --info-bg: #e7eefc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--ground);
+      color: var(--ink);
+      font: 400 16px/1.6 Inter, system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--info); text-underline-offset: 2px; }
+    h1, h2, h3 { font-family: "Fira Sans", Inter, sans-serif; font-weight: 600; line-height: 1.25; margin: 0; }
+    code, pre { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.875em; }
+    code { background: var(--code-bg); border-radius: 4px; padding: 0.1em 0.35em; }
+
+    .topbar { position: sticky; top: 0; z-index: 10; background: rgba(243, 248, 255, 0.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+    .topbar-inner { max-width: 880px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--ink); }
+    .brand img { width: 32px; height: 32px; border-radius: 6px; }
+    .brand span { font: 600 17px/1 "Fira Sans", sans-serif; }
+    .brand small { color: var(--ink-faint); font: 500 14px/1 Inter, sans-serif; margin-left: 4px; }
+    .topbar nav { display: flex; gap: 8px; }
+    .topbar nav a { font-weight: 500; font-size: 14px; color: var(--ink); text-decoration: none; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+    .topbar nav a:hover { border-color: var(--ink-faint); }
+
+    main { max-width: 880px; margin: 0 auto; padding: 40px 24px 96px; }
+    .hero h1 { font-size: 36px; letter-spacing: -0.01em; }
+    .hero p { color: var(--ink-dim); font-size: 18px; max-width: 680px; margin: 12px 0 0; }
+
+    .clients { display: grid; gap: 16px; margin-top: 32px; }
+    .client { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px; scroll-margin-top: 80px; }
+    .client-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .client h2 { font-size: 20px; }
+    .client .hint { color: var(--ink-faint); font-size: 14px; }
+    .client p { color: var(--ink-dim); margin: 10px 0 0; }
+    .client ol { color: var(--ink-dim); margin: 10px 0 0; padding-left: 22px; }
+    .client ol li + li { margin-top: 4px; }
+
+    .row { display: flex; align-items: stretch; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    .row pre, .row .value {
+      flex: 1 1 320px; min-width: 0; margin: 0; padding: 10px 14px; background: var(--code-bg); border-radius: 8px;
+      font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; line-height: 1.5;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    button.copy, a.button {
+      font: 500 14px/1 Inter, sans-serif; border-radius: 8px; padding: 10px 16px; cursor: pointer; text-decoration: none;
+      display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
+    }
+    button.copy { color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
+    button.copy:hover { border-color: var(--ink-faint); }
+    a.button { color: #fff; background: var(--ink); border: 1px solid var(--ink); }
+    a.button:hover { background: #22385b; }
+    details { margin-top: 12px; color: var(--ink-dim); font-size: 15px; }
+    details summary { cursor: pointer; color: var(--ink); }
+
+    .next { margin-top: 40px; padding: 18px 22px; border-radius: 12px; background: var(--info-bg); }
+    .next h2 { font-size: 20px; }
+    .next p { margin: 8px 0 0; }
+    .prompt { display: block; margin-top: 10px; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 8px 8px 0; font-style: italic; }
+
+    footer { margin-top: 56px; padding-top: 24px; border-top: 1px solid var(--line); color: var(--ink-faint); font-size: 14px; }
+
+    @media (max-width: 640px) {
+      .topbar-inner { padding: 12px 16px; }
+      .topbar nav a.secondary { display: none; }
+      main { padding: 28px 16px 72px; }
+      .hero h1 { font-size: 28px; }
+      .hero p { font-size: 16px; }
+      .client { padding: 16px; }
+      .row pre, .row .value { flex-basis: 100%; }
+      button.copy, a.button { flex: 1 1 auto; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/install">
+        <img src="/brand/icon.png" alt="" width="32" height="32" />
+        <span>Hallway Test <small>Install</small></span>
+      </a>
+      <nav>
+        <a class="secondary" href="/docs">Docs</a>
+        <a href="/app">Dashboard</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <h1>Add Hallway Test to your assistant</h1>
+      <p>Pick your client below. After you add the server, your client opens a sign-in page: sign in with Google and approve the connection. New accounts start with free credits.</p>
+    </div>
+
+    <div class="clients">
+      <section class="client" id="claude-code">
+        <div class="client-head">
+          <h2>Claude Code</h2>
+          <span class="hint">Terminal</span>
+        </div>
+        <p>Run this once. It adds the server for all your projects.</p>
+        <div class="row">
+          <pre id="claude-code-command">claude mcp add --transport http hallwaytest --scope user https://mcp.hallwaytest.ai/mcp</pre>
+          <button class="copy" type="button" data-copy="claude-code-command">Copy</button>
+        </div>
+        <p>Then start <code>claude</code>, type <code>/mcp</code>, choose <em>hallwaytest</em> and sign in.</p>
+      </section>
+
+      <section class="client" id="cursor">
+        <div class="client-head">
+          <h2>Cursor</h2>
+          <span class="hint">Opens Cursor</span>
+        </div>
+        <p>Cursor asks you to confirm, then opens the sign-in page.</p>
+        <div class="row">
+          <a class="button" id="cursor-link" href="cursor://anysphere.cursor-deeplink/mcp/install?name=hallwaytest&amp;config=eyJ1cmwiOiJodHRwczovL21jcC5oYWxsd2F5dGVzdC5haS9tY3AifQ==">Add to Cursor</a>
+        </div>
+        <details>
+          <summary>Add it by hand instead</summary>
+          <p>Put this in <code>~/.cursor/mcp.json</code>:</p>
+          <div class="row">
+            <pre id="cursor-json"></pre>
+            <button class="copy" type="button" data-copy="cursor-json">Copy</button>
+          </div>
+        </details>
+      </section>
+
+      <section class="client" id="vscode">
+        <div class="client-head">
+          <h2>VS Code</h2>
+          <span class="hint">Opens VS Code</span>
+        </div>
+        <p>VS Code shows the server and asks you to install it.</p>
+        <div class="row">
+          <a class="button" id="vscode-link" href="vscode:mcp/install?%7B%22name%22%3A%22hallwaytest%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.hallwaytest.ai%2Fmcp%22%7D">Add to VS Code</a>
+        </div>
+      </section>
+
+      <section class="client" id="claude">
+        <div class="client-head">
+          <h2>Claude</h2>
+          <span class="hint">claude.ai and the desktop app</span>
+        </div>
+        <ol>
+          <li>Open <em>Settings → Connectors</em> and choose <em>Add custom connector</em>.</li>
+          <li>Name it <em>Hallway Test</em> and paste the server URL.</li>
+          <li>Choose <em>Connect</em> and sign in.</li>
+        </ol>
+        <div class="row">
+          <div class="value server-url" id="claude-url">https://mcp.hallwaytest.ai/mcp</div>
+          <button class="copy" type="button" data-copy="claude-url">Copy URL</button>
+        </div>
+      </section>
+
+      <section class="client" id="chatgpt">
+        <div class="client-head">
+          <h2>ChatGPT</h2>
+          <span class="hint">Developer mode</span>
+        </div>
+        <ol>
+          <li>Turn on developer mode in <em>Settings → Apps</em>.</li>
+          <li>Create an app and paste the server URL.</li>
+          <li>Sign in when ChatGPT asks.</li>
+        </ol>
+        <div class="row">
+          <div class="value server-url" id="chatgpt-url">https://mcp.hallwaytest.ai/mcp</div>
+          <button class="copy" type="button" data-copy="chatgpt-url">Copy URL</button>
+        </div>
+      </section>
+
+      <section class="client" id="other">
+        <div class="client-head">
+          <h2>Other MCP clients</h2>
+          <span class="hint">Streamable HTTP with OAuth</span>
+        </div>
+        <p>Add a remote HTTP server with this URL. The client finds the sign-in endpoints on its own.</p>
+        <div class="row">
+          <div class="value server-url" id="other-url">https://mcp.hallwaytest.ai/mcp</div>
+          <button class="copy" type="button" data-copy="other-url">Copy URL</button>
+        </div>
+      </section>
+    </div>
+
+    <section class="next">
+      <h2>Then just ask</h2>
+      <p>Open your project and ask in your own words. Your assistant plans the tests, and nothing is sent to a tester until you pick a task.</p>
+      <span class="prompt">“Test the usability of my app.”</span>
+      <p>In Claude Code you can also run <code>/mcp__hallwaytest__test-usability</code>, <code>/mcp__hallwaytest__check-status</code> or <code>/mcp__hallwaytest__audit-recording</code>. See the <a href="/docs#commands">commands</a> and the <a href="/docs#workflow">whole workflow</a>.</p>
+    </section>
+
+    <footer>Questions or problems? Book a call from your <a href="/app">dashboard</a>.</footer>
+  </main>
+
+  <script>
+    // The static markup carries the production URL so the page still works without JavaScript.
+    // This rewrites every link and snippet for whichever deployment serves the page.
+    (function () {
+      var serverName = "hallwaytest";
+      var serverUrl = location.origin + "/mcp";
+
+      function base64(text) {
+        return btoa(unescape(encodeURIComponent(text)));
+      }
+
+      document.querySelectorAll(".server-url").forEach(function (node) { node.textContent = serverUrl; });
+      document.getElementById("claude-code-command").textContent =
+        "claude mcp add --transport http " + serverName + " --scope user " + serverUrl;
+      document.getElementById("cursor-link").href =
+        "cursor://anysphere.cursor-deeplink/mcp/install?name=" + serverName
+        + "&config=" + encodeURIComponent(base64(JSON.stringify({ url: serverUrl })));
+      document.getElementById("cursor-json").textContent =
+        JSON.stringify({ mcpServers: { hallwaytest: { url: serverUrl } } }, null, 2);
+      document.getElementById("vscode-link").href =
+        "vscode:mcp/install?" + encodeURIComponent(JSON.stringify({ name: serverName, type: "http", url: serverUrl }));
+
+      document.querySelectorAll("button.copy").forEach(function (button) {
+        var label = button.textContent;
+        button.addEventListener("click", function () {
+          var text = document.getElementById(button.dataset.copy).textContent;
+          navigator.clipboard.writeText(text).then(function () {
+            button.textContent = "Copied";
+            setTimeout(function () { button.textContent = label; }, 1500);
+          }).catch(function () {});
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
