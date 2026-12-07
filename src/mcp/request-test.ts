@@ -73,7 +73,7 @@ export async function requestUsabilityTest(input: {
         const charge = await credits.spend({ userId: ownerKey, amount: TEST_REQUEST_COST, taskId, note });
         if (!charge.spent) throw new InsufficientCreditsError(charge.balance);
         try {
-          return await runs.create({ taskId, ...run });
+          return await runs.create({ taskId, ...run, source: input.source === "mcp" ? "mcp" : "app" });
         } catch (error) {
           await credits.refund({ userId: ownerKey, amount: TEST_REQUEST_COST, taskId, note: `Refund: ${note}` });
           throw error;

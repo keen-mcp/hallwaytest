@@ -299,7 +299,7 @@ describe("test run MCP app", () => {
       prepare(query: string) {
         queries.push(query);
         return {
-          bind: (...values: unknown[]) => ({
+          bind: (..._values: unknown[]) => ({
             first: async () => {
               if (query.includes("-- owner-default-project:resolve")) {
                 return {
@@ -371,7 +371,7 @@ describe("test run MCP app", () => {
     const db = {
       prepare(query: string) {
         return {
-          bind: (...values: unknown[]) => ({
+          bind: (..._values: unknown[]) => ({
             first: async () => {
               if (query.includes("-- owner-default-project:resolve")) {
                 return {
@@ -495,7 +495,7 @@ describe("test run MCP app", () => {
     const db = {
       prepare(query: string) {
         return {
-          bind: (...values: unknown[]) => ({
+          bind: (..._values: unknown[]) => ({
             first: async () => {
               if (query.includes("-- owner-default-project:resolve")) {
                 return { project_id: `mcp-default-${DEVELOPMENT_OWNER.ownerKey}`, tester_id: taskId };

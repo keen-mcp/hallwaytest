@@ -23,6 +23,7 @@ import {
   type D1DatabaseLike,
 } from "./task-store";
 import type { McpAuthenticatedOwner, McpScope } from "./owner-auth";
+import { flowDiscoveryRules, leakFreeRules, taskMarkdownFormattingRules, testDataSpecialCaseRules } from "../suites/rules";
 import { customerTestUrl } from "../web/lib/agent-prompts";
 import { deriveTaskTitle } from "../web/lib/task-markdown";
 
@@ -30,21 +31,6 @@ const RESOURCE_URI = "ui://widget/test-run-progress-v6.html";
 const LEGACY_RESOURCE_URIS = ["ui://widget/test-run-progress-v8.html"];
 const taskIdSchema = z.uuid();
 const taskStatusSchema = z.enum(["working", "input_required", "completed", "failed", "cancelled"]);
-const taskMarkdownFormattingRules = `MARKDOWN FORMATTING (mandatory when writing or passing task Markdown):
-- Use real newline characters in the string. Never pass a single-line blob with the two-character text \\n.
-- Separate paragraphs and labeled fields with a blank line.
-- Put each of Role / Situation / Goal / Stop when on its own line with a bold label, and a blank line between fields.
-- Test data: blank line after the heading, then a bullet list (- item). Leave a blank line before the list.
-- Inline code / exact values a tester must type: wrap in single backticks, e.g. \`nano\` or \`james.test+t1@example.com\`.
-  If the phrase itself contains a backtick, wrap with double backticks: \`\`Use \`code\` here.\`\`.
-- Prefer fenced code blocks only for multi-line payloads the tester must paste.
-- Each task is a heading followed by its fields as plain Markdown below it — never wrap a task in a collapsible/expandable block (no <details>/<summary>).
-- Do not collapse the task into one paragraph.`;
-
-const testDataSpecialCaseRules = `TEST DATA SPECIAL CASES:
-- If the flow requires confirming a phone number or email address (OTP, verification code, confirmation link) before it can proceed, do not invent a test email or test phone number for that step. Write \`use your credentials\` instead, so the tester enters their own real email/phone and can retrieve the code.
-- If the flow requires signing in and the target platform has closed or disabled public registration (invite-only, no self-serve signup, no way to create a fresh test account), do not invent login credentials.`;
-
 const createInputSchema: ZodRawShapeCompat = {
   targetUrl: z.url().optional().describe(
     "The website to test. For a mobile app (platform ios or android), the link testers install the build from, such as a TestFlight link.",
@@ -82,21 +68,7 @@ const suitePlannerDescription = `Generates a complete Markdown (.md) file with a
   step, and no candidate list shown for approval.
 
   PHASE 1 — DISCOVER
-  Mine all available project/session context: routes, page components,
-  navigation, schemas/models, auth, checkout, onboarding, specs, READMEs,
-  recent commits, recently edited files. Recent or discovery-dependent flows
-  get higher priority.
-
-  Rank flows by criticality:
-  - Critical: failure loses a sale or account immediately
-  - High: blocks a critical flow or destroys trust
-  - Medium: suppresses conversion but allows success
-  - Low: cosmetic/informational
-  Bump a flow up one level if it is new, recently changed, or
-  discovery-dependent.
-
-  Select 5–10 flows (one task per flow; never duplicate a flow — repeated
-  paths contaminate later recordings). If fewer than 5 real flows exist,
+  ${flowDiscoveryRules} If fewer than 5 real flows exist,
   write one task per real flow and state this explicitly in the document.
 
   PHASE 2 — WRITE
@@ -111,8 +83,7 @@ const suitePlannerDescription = `Generates a complete Markdown (.md) file with a
   (literal values only — no placeholders/ranges/"any"), and a PM-only
   "Why this matters here" citing concrete project facts (routes, files,
   columns, commits). Use unique test data per task (e.g., +t1/+t2 email
-  suffixes) to avoid collisions. Tester-facing fields must be leak-free: no
-  UI element names, jargon, step counts, or navigation hints. Include a
+  suffixes) to avoid collisions. ${leakFreeRules} Include a
   fixed "Notes for the tester" section. Follow the exact shape and format
   rules supplied in the system prompt precisely — heading format per task,
   no collapsible/expandable blocks, no tables/flat lists for tasks, American

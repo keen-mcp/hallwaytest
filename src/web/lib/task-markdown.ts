@@ -41,6 +41,23 @@ export function normalizeTaskMarkdown(input: string): string {
   return out.join("\n");
 }
 
+/**
+ * Instructions written in /app arrive with "&", "<" and ">" escaped, which Markdown undoes everywhere
+ * but in code; this undoes it there. Instructions from the MCP tool are not escaped, so a literal
+ * "&lt;" inside their code is shown as "<". The result is for a text node only, never for HTML.
+ */
+export function decodeCode(text: string): string {
+  return text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+}
+
+/** Where a test was asked for, in a few words for a list row; null when that was not recorded. */
+export function testSourceLabel(source: "mcp" | "app" | "github" | null | undefined, repository?: string | null): string | null {
+  if (source === "mcp") return "Via MCP";
+  if (source === "app") return "Via web app";
+  if (source === "github") return repository ? `From GitHub · ${repository}` : "From GitHub";
+  return null;
+}
+
 const LABELED_FIELD = /^\*\*[A-Za-z][^*]*:\*\*/;
 
 function isLabeledFieldLine(line: string): boolean {
