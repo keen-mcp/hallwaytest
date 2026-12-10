@@ -51,17 +51,17 @@ const EVENTS = [
   { seq: 10, t: 9000, type: "error.js", data: { name: "TypeError", message: "x is undefined", fatal: false } },
 ];
 
-async function upload(appKey = APP_KEY, { durationMs = 9000, video = {} as Record<string, unknown> } = {}) {
+async function upload(appKey = APP_KEY, { durationMs = 9000, video = {} as Record<string, unknown>, events = EVENTS as Array<Record<string, unknown>>, manifest = {} as Record<string, unknown>, device = { os: "ios", model: "iPhone16,1" } as Record<string, unknown> } = {}) {
   const env = { DB: d1(sqlite) as unknown as D1Database, MOBILE_FILES: proxy.env.MOBILE_FILES };
   const call = (method: string, path: string, body?: BodyInit, headers: Record<string, string> = {}) =>
     handleMobileIngest(new Request(ORIGIN + path, { method, body, headers }), env);
   const sessionId = randomUUID();
-  const create = { sessionId, schemaVersion: 1, sdkVersion: "0.1.0", startedAt: "2026-10-11T10:00:00.000Z", device: { os: "ios", model: "iPhone16,1" }, app: { id: "shop", version: "2.0" } };
+  const create = { sessionId, schemaVersion: 1, sdkVersion: "0.1.0", startedAt: "2026-10-11T10:00:00.000Z", device, app: { id: "shop", version: "2.0" } };
   const { uploadToken } = (await (await call("POST", "/v1/sessions", JSON.stringify(create), { "x-ht-app-key": appKey })).json()) as { uploadToken: string };
   const auth = { authorization: `Bearer ${uploadToken}` };
   const files = {
-    "events.ndjson.gz": new Uint8Array(gzipSync(EVENTS.map((e) => JSON.stringify(e)).join("\n") + "\nnot json\n")),
-    "manifest.json": new TextEncoder().encode(JSON.stringify({ sessionId, platform: "ios", durationMs, videoStartT: 1000, pauses: [{ startT: 5000, endT: 8000 }], audio: { enabled: true }, video })),
+    "events.ndjson.gz": new Uint8Array(gzipSync(events.map((e) => JSON.stringify(e)).join("\n") + "\nnot json\n")),
+    "manifest.json": new TextEncoder().encode(JSON.stringify({ sessionId, platform: "ios", durationMs, videoStartT: 1000, pauses: [{ startT: 5000, endT: 8000 }], audio: { enabled: true }, video, ...manifest })),
     "screen.mp4": new Uint8Array([0, 1, 2, 3]),
   };
   for (const [name, data] of Object.entries(files)) {
@@ -345,5 +345,121 @@ describe("mobile MCP tools", () => {
     expect(refused.text).toContain("Spoken confirmation is unavailable");
     expect(media.heard).toEqual([]);
     expect(reports).toEqual([expect.objectContaining({ kind: "limit", seconds: 9, costUsd: 0, transcribedTodaySeconds: DAILY_TRANSCRIPT_SECONDS - 5 })]);
+  });
+});
+
+describe("mobile MCP tools on Windows recorder sessions", () => {
+  const WIN_KEY = "ht_live_win";
+  // Video starts at t=1000 ms with no pauses, so t=3000 is 2 s into the video.
+  const WIN_EVENTS = [
+    { seq: 1, t: 0, type: "recording.start", data: { trigger: "button" } },
+    { seq: 2, t: 1000, type: "recording.video_started", data: {} },
+    { seq: 3, t: 1100, type: "window.focus", data: { processName: "Game.exe", title: "Game", isTarget: true } },
+    { seq: 4, t: 2000, type: "mouse.down", data: { button: "left", x: 960, y: 540, videoX: 0.5, videoY: 0.5, processName: "Game.exe" } },
+    { seq: 5, t: 2100, type: "mouse.move", data: { dx: 100, dy: -20, intervalMs: 100 } },
+    { seq: 6, t: 2200, type: "mouse.move", data: { dx: -50, dy: 0, intervalMs: 100 } },
+    { seq: 7, t: 2500, type: "key.down", data: { key: "W", modifiers: [], repeat: false } },
+    { seq: 8, t: 2530, type: "key.down", data: { key: "W", modifiers: [], repeat: true } },
+    { seq: 9, t: 3000, type: "key.up", data: { key: "W", heldMs: 500 } },
+    { seq: 10, t: 3000, type: "metrics", data: { intervalMs: 1000, captureFps: 30, cpuPct: 20, gpuPct: 60, pid: 42, cpuCores: 16, processName: "Game.exe" } },
+    { seq: 11, t: 4000, type: "metrics", data: { intervalMs: 1000, captureFps: 12, cpuPct: 25, gpuPct: 95, pid: 42, cpuCores: 16 } },
+    { seq: 12, t: 9000, type: "window.not_responding", data: { pid: 42, processName: "Game.exe" } },
+    { seq: 13, t: 12000, type: "window.responding", data: { pid: 42, processName: "Game.exe", durationMs: 8000 } },
+    { seq: 14, t: 13000, type: "crash.process", data: { pid: 42, processName: "Game.exe", exitCodeHex: "0xC0000005", reason: "ACCESS_VIOLATION" } },
+  ];
+
+  function uploadWindows(capture: Record<string, unknown> = { microphone: true, systemAudio: true, keystrokes: "All" }) {
+    return upload(WIN_KEY, {
+      durationMs: 14000,
+      events: WIN_EVENTS,
+      device: { os: "windows", model: "Desktop" },
+      manifest: {
+        platform: "windows",
+        pauses: [],
+        audio: undefined,
+        video: { file: "screen.mp4", hasAudio: true, captureMode: "window" },
+        target: { kind: "window", pid: 42, processName: "Game.exe", title: "Game" },
+        capture,
+      },
+    });
+  }
+
+  beforeEach(() => {
+    sqlite.prepare("INSERT INTO mobile_apps (app_key, owner_user_id, name, platform, created_at) VALUES (?, ?, 'Game', 'windows', ?)").run(WIN_KEY, OWNER, new Date().toISOString());
+  });
+
+  test("describe what the recorder captured, without a mobile framework", async () => {
+    const sessionId = await uploadWindows();
+    const details = (await (await tools())("mobile_get_details", { sessionId })).json();
+    expect(details).toMatchObject({
+      platform: "windows",
+      framework: null,
+      microphoneAudio: true,
+      windows: { target: { kind: "window", processName: "Game.exe", title: "Game" }, captureMode: "window", appAudio: true, keystrokes: "All" },
+      videoSeconds: 12,
+    });
+  });
+
+  test("list recordings newest first, filtered by platform and app", async () => {
+    const mobile = await upload();
+    const windows = await uploadWindows();
+    const call = await tools();
+    const all = (await call("list_mobile_recordings")).json().recordings.map((r: any) => r.sessionId);
+    expect(all.sort()).toEqual([mobile, windows].sort());
+    const onlyWindows = (await call("list_mobile_recordings", { platform: "windows" })).json();
+    expect(onlyWindows.recordings).toEqual([expect.objectContaining({ sessionId: windows, platform: "windows", app: { appKey: WIN_KEY, name: "Game" }, durationSeconds: 14, crashed: false, viewerUrl: `${ORIGIN}/sessions/${windows}` })]);
+    expect((await call("list_mobile_recordings", { appKey: APP_KEY })).json().recordings.map((r: any) => r.sessionId)).toEqual([mobile]);
+    expect((await (await tools(STRANGER))("list_mobile_recordings")).json()).toMatchObject({ recordings: [], note: expect.any(String) });
+  });
+
+  test("give clicks, keys and window switches as user events, without mouse moves or key repeats", async () => {
+    const sessionId = await uploadWindows();
+    const events = (await (await tools())("mobile_get_user_events", { sessionId })).json();
+    expect(events.entries.map((e: any) => [e.seconds, e.type])).toEqual([
+      [0, "recording.start"],
+      [0, "recording.video_started"],
+      [0.1, "window.focus"],
+      [1, "mouse.down"],
+      [1.5, "key.down"],
+      [2, "key.up"],
+    ]);
+  });
+
+  test("summarize performance with the moments of the extremes, and sum mouse movement per sample", async () => {
+    const sessionId = await uploadWindows();
+    const metrics = (await (await tools())("mobile_get_metrics", { sessionId })).json();
+    expect(metrics.summary.captureFps).toEqual({ min: 12, minAtSeconds: 3, avg: 21, max: 30, maxAtSeconds: 2, samples: 2 });
+    expect(metrics.summary.gpuPct).toMatchObject({ max: 95, maxAtSeconds: 3 });
+    expect(metrics.samples[0]).toEqual({ at: "0:02.0", seconds: 2, captureFps: 30, cpuPct: 20, gpuPct: 60, mouseDx: 150, mouseDy: 20 });
+    expect(metrics.samples[1]).toMatchObject({ mouseDx: 0, mouseDy: 0 });
+    expect(metrics.summary.pid).toBeUndefined();
+
+    const windowed = (await (await tools())("mobile_get_metrics", { sessionId, fromSeconds: 2.5 })).json();
+    expect(windowed.samples.map((s: any) => s.seconds)).toEqual([3]);
+  });
+
+  test("report crashes and frozen windows as errors, and say there are no console or network logs", async () => {
+    const sessionId = await uploadWindows();
+    const call = await tools();
+    expect((await call("mobile_get_errors", { sessionId })).json().entries.map((e: any) => e.type)).toEqual(["window.not_responding", "window.responding", "crash.process"]);
+    for (const tool of ["mobile_get_console_logs", "mobile_get_network_requests"]) {
+      const result = (await call(tool, { sessionId })).json();
+      expect(result).toMatchObject({ total: 0, entries: [] });
+      expect(result.note).toContain("Windows recordings have no");
+    }
+  });
+
+  test("refuse a transcript without the microphone, and warn that game sound is mixed in", async () => {
+    const silent = await uploadWindows({ microphone: false, systemAudio: true, keystrokes: "All" });
+    const media = fakeMedia();
+    const call = await tools(OWNER, ["runs:read"], media);
+    const refused = await call("mobile_get_video_transcript", { sessionId: silent });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("no microphone audio");
+    expect(media.heard).toEqual([]);
+
+    const mixed = await uploadWindows();
+    const transcript = (await call("mobile_get_video_transcript", { sessionId: mixed })).json();
+    expect(transcript.audio).toContain("mixes the tester's microphone with the app or game sound");
   });
 });

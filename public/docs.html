@@ -574,8 +574,26 @@
             <div><h3>list_mobile_apps</h3><div class="title">List Mobile Apps</div></div>
             <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
           </div>
-          <p>Lists your mobile apps that have a Hallway Test SDK key: name, platforms and app key. Your assistant uses it to pick the <code>appKey</code> for a mobile test. Create keys on the Mobile apps page of your dashboard, or let <code>setup_mobile_sdk</code> create one.</p>
+          <p>Lists your apps: mobile apps that have a Hallway Test SDK key, and Windows apps and games recorded with the Hallway Test Recorder. Each has its name, platforms and app key. Your assistant uses it to pick the <code>appKey</code> for a mobile test. Create keys on the Mobile apps page of your dashboard, or let <code>setup_mobile_sdk</code> create one.</p>
           <p class="none">No parameters.</p>
+        </article>
+
+        <article class="tool card" id="list_mobile_recordings">
+          <div class="tool-head">
+            <div><h3>list_mobile_recordings</h3><div class="title">List Recordings</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Lists the latest finished recordings of your apps, newest first: mobile SDK sessions and Windows recorder sessions, with the app, platform, start time, duration, whether the app crashed, and the viewer link. Your assistant uses it when you ask it to audit your recordings without giving a link.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>appKey</code></td><td>string</td><td>No</td><td>Only recordings of this app.</td></tr>
+                <tr><td><code>platform</code></td><td><code>ios</code>, <code>android</code> or <code>windows</code></td><td>No</td><td>Only recordings from this platform.</td></tr>
+                <tr><td><code>limit</code></td><td>integer, 1–100</td><td>No</td><td>Maximum number of recordings to return (default 20).</td></tr>
+              </tbody>
+            </table>
+          </div>
         </article>
 
         <article class="tool card" id="mobile_get_details">
@@ -656,13 +674,32 @@
             <div><h3>mobile_get_errors</h3><div class="title">Get Mobile Errors</div></div>
             <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
           </div>
-          <p>JavaScript errors, native crashes and main-thread stalls during the recording. Used to explain friction the events already show, and to report crashes.</p>
+          <p>JavaScript errors, native crashes and main-thread stalls during the recording, and for Windows recordings app crashes with their exit code and frozen windows. Used to explain friction the events already show, and to report crashes.</p>
           <div class="table-wrap">
             <table>
               <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
               <tbody>
                 <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>get_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
                 <tr><td><code>limit</code></td><td>integer, 1–500</td><td>No</td><td>Maximum number of entries to return (default 200).</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="tool card" id="mobile_get_metrics">
+          <div class="tool-head">
+            <div><h3>mobile_get_metrics</h3><div class="title">Get Recording Performance</div></div>
+            <div class="badges"><span class="badge read">Read-only</span><span class="badge neutral">Idempotent</span></div>
+          </div>
+          <p>Performance over the recording, about once a second: frame rate, CPU, memory and, for Windows recordings, GPU and the mouse movement that shows camera turns in games. Returns a summary of each measure with the moments of its lowest and highest values, and the samples themselves. Used to explain stutters, freezes and slow screens.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>sessionId</code></td><td>string</td><td>Yes</td><td>The <code>mobileSessionId</code> from <code>get_usability_result</code>, or the id at the end of a <code>/sessions/&lt;id&gt;</code> link.</td></tr>
+                <tr><td><code>fromSeconds</code></td><td>number</td><td>No</td><td>Only samples at or after this video second.</td></tr>
+                <tr><td><code>toSeconds</code></td><td>number</td><td>No</td><td>Only samples at or before this video second.</td></tr>
+                <tr><td><code>everySeconds</code></td><td>number</td><td>No</td><td>One sample per this many seconds (default: about 120 samples in all).</td></tr>
               </tbody>
             </table>
           </div>

@@ -118,19 +118,20 @@ const suitePlannerDescription = `Generates a complete Markdown (.md) file with a
    IMPORTANT: It shlould ALWAYS generate a Markdown (.md) file`;
 
 const jamAuditPlannerDescription = `TRIGGER
-Called when a Jam URL/ID or a mobile app recording (mobileSessionId) plus a test case, QA scenario, spec, or audit request is available.
+Called when a Jam URL/ID or an app recording (a mobileSessionId, a /sessions/<id> recording link, or a sessionId from list_mobile_recordings, including Windows recorder sessions) plus a test case, QA scenario, spec, or audit request is available.
 Usually invoked programmatically after \`get_usability_result\` or \`wait_for_usability_result\` returns a recording, not typed directly by the user.
 Produces no visible result itself — it enforces the workflow below for subsequent tool calls.
 
 RESULT TYPE
 - A Jam capture (jamUrl): follow EVIDENCE SEQUENCE, TIMECODE MATH and LINK FORMAT below as written.
-- A mobile app recording (mobileSessionId and recordingUrl): use the mobile_* tools instead, in this order:
-  1. mobile_get_details — device, duration, crash, whether video and microphone audio exist, the viewer link.
-  2. mobile_get_user_events — source of truth (taps, swipes, input, screens, navigation); always required.
+- An app recording (mobileSessionId and recordingUrl, a /sessions/<id> link, or a Windows recorder session): use the mobile_* tools instead, in this order:
+  1. mobile_get_details — platform, device, duration, crash, whether video and microphone audio exist, the viewer link; for Windows, the recorded app or game.
+  2. mobile_get_user_events — source of truth (taps, swipes, input, screens, navigation; on Windows clicks, keys and window switches); always required.
   3. mobile_get_video_transcript — only if details shows microphoneAudio.
   4. mobile_get_frames — only after events flag a suspected moment; start with overview, then exact seconds (at) of the evidence.
-  5. mobile_get_errors — crashes, JS errors, main-thread stalls; use to explain friction already proven by events.
-  6. mobile_get_console_logs / mobile_get_network_requests — only to explain a technical cause behind proven friction.
+  5. mobile_get_errors — crashes, JS errors, main-thread stalls, frozen Windows windows; use to explain friction already proven by events.
+  6. mobile_get_metrics — FPS, CPU, GPU and memory over time, and mouse movement in games; use to explain stutters, freezes and slow screens. Always use it for a game.
+  7. mobile_get_console_logs / mobile_get_network_requests — only to explain a technical cause behind proven friction (mobile only).
   If the transcript or frames are unavailable, continue from events and say spoken or visual confirmation was unavailable.
   Mobile times are already video seconds: no timecode math. Link every timecode as [m:ss](<viewerUrl>?t=<seconds>).
   The precondition does not apply: audit a recording without a test case as exploratory use, and claim nothing about what the user intended.
