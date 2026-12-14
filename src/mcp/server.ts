@@ -40,8 +40,8 @@ const LEGACY_RESOURCE_URIS = ["ui://widget/test-run-progress-v8.html"];
 const taskIdSchema = z.uuid();
 const taskStatusSchema = z.enum(["working", "input_required", "completed", "failed", "cancelled"]);
 const createInputSchema: ZodRawShapeCompat = {
-  targetUrl: z.url().optional().describe(
-    "The website to test. For a mobile app (platform ios or android), the link testers install the build from, such as a TestFlight link.",
+  targetUrl: z.url().describe(
+    "Required. The website to test. For a mobile app (platform ios or android), the link testers install the build from, such as a TestFlight link.",
   ) as never,
   platform: z.enum(["web", "ios", "android"]).optional().describe(
     "What is tested: web (the default) for a website, ios or android for a mobile app that has the Hallway Test SDK.",
@@ -375,7 +375,11 @@ export function createMcpServer(
     const denied = requireScope(authenticatedOwner, "tests:dispatch");
     if (denied) return { refused: denied };
     const mobile = platform === "ios" || platform === "android" ? { platform, appKey: appKey ?? "" } : undefined;
-    if (mobile && (!mobile.appKey || !targetUrl)) {
+    // test_runs.target_url is NOT NULL, so a test without a URL must be refused here rather than fail in D1.
+    if (!targetUrl) {
+      return { refused: toolError("targetUrl is required: the website the tester opens, or for a mobile app the install link. Ask the user for it. No test was created.") };
+    }
+    if (mobile && !mobile.appKey) {
       return { refused: toolError("A mobile test needs appKey (call list_mobile_apps) and targetUrl set to the install link, such as a TestFlight link. No test was created.") };
     }
 

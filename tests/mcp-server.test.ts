@@ -216,6 +216,7 @@ describe("test run MCP app", () => {
       annotations: { readOnlyHint: false },
       _meta: { ui: { visibility: ["model"] } },
     });
+    expect(create?.inputSchema.required).toEqual(expect.arrayContaining(["targetUrl", "instructions"]));
     expect(create?._meta?.ui).not.toHaveProperty("resourceUri");
     expect(create?.description).toContain("returns the dispatched taskId immediately");
     expect(create?.description).toContain("wait_for_usability_result");
@@ -441,61 +442,6 @@ describe("test run MCP app", () => {
     expect(result).toMatchObject({ structuredContent: { taskId, runId: taskId } });
   });
 
-  test("creates a working run when the scenario does not include a target URL", async () => {
-    const taskId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    let createdTask = false;
-    const db = {
-      prepare(query: string) {
-        return {
-          bind: () => ({
-            first: async () => {
-              if (query.includes("-- owner-default-project:resolve")) {
-                return { project_id: `mcp-default-${DEVELOPMENT_OWNER.ownerKey}`, tester_id: taskId };
-              }
-              if (query.includes("-- task-store:get-task") && createdTask) {
-                return {
-                  task_id: taskId,
-                  status: "working",
-                  ttl_ms: null,
-                  created_at: "2026-07-15T12:00:00.000Z",
-                  last_updated_at: "2026-07-15T12:00:00.000Z",
-                  poll_interval_ms: 10000,
-                  status_message: "Waiting for QA tester",
-                };
-              }
-              return null;
-            },
-            all: async () => ({ results: [] }),
-            run: async () => {
-              if (query.includes("-- task-store:create-task")) createdTask = true;
-              return { meta: { changes: 1 } };
-            },
-          }),
-        };
-      },
-      batch: async () => [],
-    };
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const server = createMcpServer({
-      ASSETS_URL: "https://example.workers.dev",
-      DB: withCredits(db),
-      HUB_QA_SEED_ID: taskId,
-      TASK_CURSOR_SIGNING_SECRET: "test-cursor-signing-secret",
-    }, DEVELOPMENT_OWNER);
-    const client = new Client({ name: "backend-contract-test", version: "1.0.0" });
-    await server.connect(serverTransport);
-    await client.connect(clientTransport);
-
-    const result = await client.callTool({
-      name: "create_usability_task",
-      arguments: { taskId, instructions: "Start from the shop homepage and evaluate checkout." },
-    });
-
-    expect(result).toMatchObject({
-      structuredContent: { taskId, status: "working", statusMessage: "Waiting for QA tester" },
-    });
-  });
-
   test("creates immediately and leaves result waiting to the wait tool", async () => {
     const taskId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let createdTask = false;
@@ -554,7 +500,7 @@ describe("test run MCP app", () => {
 
     const created = await client.callTool({
       name: "create_usability_task",
-      arguments: { taskId, instructions: "Start from the shop homepage and evaluate checkout." },
+      arguments: { taskId, targetUrl: "https://shop.example.test", instructions: "Start from the shop homepage and evaluate checkout." },
     });
 
     expect(created).toMatchObject({
