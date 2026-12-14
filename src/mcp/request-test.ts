@@ -39,6 +39,8 @@ export async function requestUsabilityTest(input: {
   /** Identifies the originating call for the task store, e.g. the MCP request id. */
   requestId: string | number;
   source: "mcp" | "hub";
+  /** How often a client should check the task, in milliseconds; MCP tasks pass it on as pollInterval. */
+  pollIntervalMs?: number;
 }): Promise<TestRequestOutcome> {
   const { db, taskStore, ownerKey, targetUrl, instructions } = input;
   const credits = createCreditLedger(db);
@@ -62,7 +64,7 @@ export async function requestUsabilityTest(input: {
   let task: { taskId: string };
   try {
     task = await dispatchTaskWithRun({
-      createTask: () => taskStore.createTask({ pollInterval: 10_000 }, input.requestId, {
+      createTask: () => taskStore.createTask({ pollInterval: input.pollIntervalMs ?? 10_000 }, input.requestId, {
         method: input.source === "mcp" ? "tools/call" : "hub/request_test",
         params: { name: "create_usability_task", arguments: { targetUrl, instructions, ...(input.mobile ? { platform: input.mobile.platform } : {}) } },
       }),

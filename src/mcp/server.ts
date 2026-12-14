@@ -5,7 +5,8 @@ import {
 } from "@modelcontextprotocol/ext-apps/server";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { TaskStore } from "@modelcontextprotocol/sdk/experimental/tasks/interfaces.js";
+import { ErrorCode, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { TEST_RUN_PROGRESS_ASSET_HASH } from "./config";
 import { JAM_TOOLS } from "../jam/jam-tools";
@@ -18,6 +19,7 @@ import { MCP_INSTRUCTIONS } from "./instructions";
 import { waitForResultWithProgress } from "./progress";
 import { registerMcpPrompts } from "./prompts";
 import { requestUsabilityTest } from "./request-test";
+import { settleSubmittedCapture } from "../qa-run-waiter";
 import {
   createTaskStoreForAuthenticatedOwner,
   type D1DatabaseLike,
@@ -27,6 +29,12 @@ import { flowDiscoveryRules, leakFreeRules, taskMarkdownFormattingRules, testDat
 import { customerTestUrl } from "../web/lib/agent-prompts";
 import { deriveTaskTitle } from "../web/lib/task-markdown";
 
+/** How often a client running create_usability_task as an MCP task checks on it. */
+const TASK_POLL_INTERVAL_MS = 15_000;
+/** How long an agent's own background poll loop runs before it gives up. */
+const BACKGROUND_POLL_LIMIT_MS = 3 * 60 * 60 * 1_000;
+/** A refused background request is kept only long enough for the client to read why. */
+const REFUSED_TASK_TTL_MS = 60 * 60 * 1_000;
 const RESOURCE_URI = "ui://widget/test-run-progress-v6.html";
 const LEGACY_RESOURCE_URIS = ["ui://widget/test-run-progress-v8.html"];
 const taskIdSchema = z.uuid();
@@ -297,7 +305,13 @@ export function createMcpServer(
   const taskStore = createTaskStoreForAuthenticatedOwner(env.DB, authenticatedOwner, {
     cursorSigningSecret: env.TASK_CURSOR_SIGNING_SECRET,
   });
-  const server = new McpServer({ name: "hallwaytest", version: "0.1.0" }, { instructions: MCP_INSTRUCTIONS });
+  const server = new McpServer({ name: "hallwaytest", version: "0.1.0" }, {
+    instructions: MCP_INSTRUCTIONS,
+    // MCP tasks: a client that supports them runs create_usability_task in the background, polls
+    // tasks/get every pollInterval and fetches tasks/result once the tester is done.
+    taskStore: protocolTaskStore(env, authenticatedOwner, taskStore),
+    capabilities: { tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } } },
+  });
   const origin = assetsOrigin(env.ASSETS_URL);
   const resourceMeta = {
     ui: {
@@ -353,8 +367,50 @@ export function createMcpServer(
     async () => ({ content: [] }),
   );
 
-  registerAppTool(
-    server,
+  // Shared by the task path and the plain-call path: dispatches the test, or explains why not.
+  const dispatchTest = async (
+    { targetUrl, instructions, platform, appKey }: { targetUrl?: string; instructions: string; platform?: "web" | "ios" | "android"; appKey?: string },
+    requestId: string | number,
+  ): Promise<{ taskId: string } | { refused: CallToolResult }> => {
+    const denied = requireScope(authenticatedOwner, "tests:dispatch");
+    if (denied) return { refused: denied };
+    const mobile = platform === "ios" || platform === "android" ? { platform, appKey: appKey ?? "" } : undefined;
+    if (mobile && (!mobile.appKey || !targetUrl)) {
+      return { refused: toolError("A mobile test needs appKey (call list_mobile_apps) and targetUrl set to the install link, such as a TestFlight link. No test was created.") };
+    }
+
+    const outcome = await requestUsabilityTest({
+      db: env.DB,
+      taskStore,
+      ownerKey: authenticatedOwner.ownerKey,
+      qaSeedId: env.HUB_QA_SEED_ID,
+      targetUrl,
+      instructions,
+      ...(mobile ? { mobile } : {}),
+      requestId,
+      source: "mcp",
+      pollIntervalMs: TASK_POLL_INTERVAL_MS,
+    });
+    if (!outcome.created && outcome.reason === "unknown_app") {
+      return { refused: toolError(`appKey is not one of this account's live app keys for ${platform}. Call list_mobile_apps and use one of its keys. No test was created.`) };
+    }
+    if (!outcome.created) {
+      try {
+        hooks.onInsufficientCredits?.({ balance: outcome.balance, targetUrl, instructions });
+      } catch (error) {
+        console.error("onInsufficientCredits hook failed", error);
+      }
+      return { refused: insufficientCredits(outcome.balance, hooks.topUpUrl) };
+    }
+    try {
+      hooks.onTaskDispatched?.({ taskId: outcome.taskId, targetUrl, instructions });
+    } catch (error) {
+      console.error("onTaskDispatched hook failed", error);
+    }
+    return { taskId: outcome.taskId };
+  };
+
+  server.experimental.tasks.registerToolTask(
     "create_usability_task",
     {
       title: "Create Usability Task",
@@ -365,9 +421,11 @@ ${taskMarkdownFormattingRules}
 ${testDataSpecialCaseRules}
 Ask the user which login credentials the tester should use, then substitute the real answer into the instructions before calling this tool.
 
-This call returns the dispatched taskId immediately. As soon as it returns, in the same turn:
-1. Tell the user the taskId and exactly: "A real person is now running this test. It usually takes 15-30 minutes. Ask me to check the status at any time."
-2. Then check once with get_usability_result. If your client keeps long requests open, you may call wait_for_usability_result instead to follow the session until the recording arrives. Telling the user does not replace this check - both must happen, message first.
+AFTER THE CALL - it depends on how your client ran it:
+A. As a background task (MCP tasks): your client checks the task every ${TASK_POLL_INTERVAL_MS / 1_000} seconds by itself. Tell the user the taskId and exactly: "A real person is now running this test. It usually takes 15-30 minutes. I'll analyze the recording as soon as the tester finishes." Then end the turn. Do not call get_usability_result or wait_for_usability_result for this task. When the task finishes, its result comes back into this session: follow the instructions in that result at once.
+B. As a plain call, it returns the dispatched taskId immediately, with a public status URL and a ready background command for bash and PowerShell.
+- If you can run a shell command in the background and are told when it ends: start that command in the background, tell the user the taskId and exactly: "A real person is now running this test. It usually takes 15-30 minutes. I'll analyze the recording as soon as the tester finishes." Then end the turn. When the command ends, call get_usability_result for the taskId at once and follow its result.
+- Otherwise, in the same turn: tell the user the taskId and exactly: "A real person is now running this test. It usually takes 15-30 minutes. Ask me to check the status at any time." Then check once with get_usability_result. If your client keeps long requests open, you may call wait_for_usability_result instead to follow the session until the recording arrives. Telling the user does not replace this check - both must happen, message first.
 
 PRECONDITION - verify before every call:
 Call this tool only if all of the following are true:
@@ -385,54 +443,64 @@ Scope rule: One call per explicitly named task. Never iterate over an entire sui
       inputSchema: createInputSchema,
       outputSchema: testRunSchema,
       annotations: { title: "Create Usability Task", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      // Optional, so clients without MCP tasks keep calling it as a plain tool.
+      execution: { taskSupport: "optional" },
       _meta: { ui: { visibility: ["model"] } },
     },
-    async ({ targetUrl, instructions, platform, appKey }, extra) => {
-      const denied = requireScope(authenticatedOwner, "tests:dispatch");
-      if (denied) return denied;
-      const mobile = platform === "ios" || platform === "android" ? { platform, appKey: appKey ?? "" } : undefined;
-      if (mobile && (!mobile.appKey || !targetUrl)) {
-        return {
-          content: [{ type: "text" as const, text: "A mobile test needs appKey (call list_mobile_apps) and targetUrl set to the install link, such as a TestFlight link. No test was created." }],
-          isError: true,
-        };
-      }
-
-      const outcome = await requestUsabilityTest({
-        db: env.DB,
-        taskStore,
-        ownerKey: authenticatedOwner.ownerKey,
-        qaSeedId: env.HUB_QA_SEED_ID,
-        targetUrl,
-        instructions,
-        ...(mobile ? { mobile } : {}),
-        requestId: extra.requestId,
-        source: "mcp",
-      });
-      if (!outcome.created && outcome.reason === "unknown_app") {
-        return {
-          content: [{ type: "text" as const, text: `appKey is not one of this account's live app keys for ${platform}. Call list_mobile_apps and use one of its keys. No test was created.` }],
-          isError: true,
-        };
-      }
-      if (!outcome.created) {
-        try {
-          hooks.onInsufficientCredits?.({ balance: outcome.balance, targetUrl, instructions });
-        } catch (error) {
-          console.error("onInsufficientCredits hook failed", error);
+    {
+      createTask: async (args, extra) => {
+        const dispatched = await dispatchTest(args as Parameters<typeof dispatchTest>[0], extra.requestId);
+        // A task-augmented call must answer with a task: clients reject a plain tool result there.
+        // A refusal therefore becomes a short-lived task that has already failed, and tasks/result
+        // carries the refusal (the missing appKey, or the top-up link) to the model.
+        if ("refused" in dispatched) {
+          const refused = await taskStore.createTask(
+            { ttl: REFUSED_TASK_TTL_MS, pollInterval: TASK_POLL_INTERVAL_MS },
+            extra.requestId,
+            { method: "tools/call", params: { name: "create_usability_task" } },
+          );
+          await taskStore.updateTaskStatus(refused.taskId, "working", "Not sent to a tester");
+          await taskStore.storeTaskResult(refused.taskId, "failed", dispatched.refused);
+          return { task: (await taskStore.getTask(refused.taskId)) ?? refused };
         }
-        return insufficientCredits(outcome.balance, hooks.topUpUrl);
-      }
-      const task = { taskId: outcome.taskId };
-      try {
-        hooks.onTaskDispatched?.({ taskId: task.taskId, targetUrl, instructions });
-      } catch (error) {
-        console.error("onTaskDispatched hook failed", error);
-      }
-
-      return taskResult(await taskStore.getTask(task.taskId), taskStore, false, true);
+        const task = await taskStore.getTask(dispatched.taskId);
+        if (!task) throw new Error("The test was created but its task could not be read. Check list_usability_tasks.");
+        return { task };
+      },
+      getTask: async (_args, extra) => {
+        const task = await taskStore.getTask(extra.taskId);
+        if (!task) throw new Error(`Task ${extra.taskId} not found`);
+        return task;
+      },
+      getTaskResult: async (_args, extra) => backgroundTaskResult(await taskStore.getTask(extra.taskId), taskStore),
     },
   );
+
+  // A client without MCP tasks calls create_usability_task as a plain tool. For an 'optional' task
+  // tool the SDK would then hold that call open until the task ends, which for a human tester is
+  // half an hour or more, so such a call gets the immediate answer it always got instead. The SDK
+  // has no public hook for this; tests/mcp-server.test.ts fails if the method it replaces goes away.
+  const sdkAutomaticPolling: unknown = Reflect.get(server, "handleAutomaticTaskPolling");
+  if (typeof sdkAutomaticPolling !== "function") {
+    throw new Error("The MCP SDK no longer has handleAutomaticTaskPolling; revisit create_usability_task's plain-call path.");
+  }
+  Reflect.set(server, "handleAutomaticTaskPolling", async (
+    tool: unknown,
+    request: { params: { name: string; arguments?: unknown } },
+    extra: { requestId: string | number },
+  ) => {
+    if (request.params.name !== "create_usability_task") return sdkAutomaticPolling.call(server, tool, request, extra);
+    const parsed = z.object(createInputSchema as z.ZodRawShape).safeParse(request.params.arguments ?? {});
+    if (!parsed.success) {
+      return toolError(`Input validation error: Invalid arguments for tool create_usability_task: ${parsed.error.message}`);
+    }
+    const dispatched = await dispatchTest(parsed.data as Parameters<typeof dispatchTest>[0], extra.requestId);
+    if ("refused" in dispatched) return dispatched.refused;
+    const result = await taskResult(await taskStore.getTask(dispatched.taskId), taskStore, false, true);
+    if (result.isError) return result;
+    const statusUrl = `${hooks.publicOrigin ?? origin}/api/tasks/${dispatched.taskId}/status`;
+    return { ...result, content: [{ type: "text" as const, text: backgroundPollText(dispatched.taskId, statusUrl) }] };
+  });
 
   registerAppTool(
     server,
@@ -480,6 +548,8 @@ When the result has a jamUrl, call plan_jam_ux_audit next and audit that recordi
     async ({ taskId }) => {
       const denied = requireScope(authenticatedOwner, "runs:read");
       if (denied) return denied;
+      // Without this, a Jam capture only becomes ready while wait_for_usability_result is running.
+      await settleCapture(env, authenticatedOwner, taskId);
       return taskResult(await taskStore.getTask(taskId), taskStore, false, false, "snapshot");
     },
   );
@@ -715,6 +785,116 @@ async function waitForTaskCompletion(
     reportProgress,
   );
   return { task: await taskStore.getTask(taskId), resume: response.status === 504 };
+}
+
+/**
+ * What tasks/result hands back for a background create_usability_task. The model reads it in a
+ * later turn that nobody prompted, so a finished recording comes with the audit as the next step.
+ */
+async function backgroundTaskResult(
+  task: Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>,
+  taskStore: ReturnType<typeof createTaskStoreForAuthenticatedOwner>,
+): Promise<CallToolResult> {
+  // Only a refused request fails here (the hub cancels instead), and its stored result says why.
+  if (task?.status === "failed") {
+    try {
+      return await taskStore.getTaskResult(task.taskId) as CallToolResult;
+    } catch {
+      // No stored result: fall through to the status text.
+    }
+  }
+  const result = await taskResult(task, taskStore, false, false, "snapshot");
+  if (!task || !("structuredContent" in result)) return result;
+  const links = (result.structuredContent ?? {}) as { jamUrl?: string; recordingUrl?: string; mobileSessionId?: string };
+  const audit = links.jamUrl
+    ? `Call plan_jam_ux_audit now, then audit the Jam capture ${links.jamUrl} with the jam_* tools as it says, before you write to the user.`
+    : links.mobileSessionId
+      ? `Call plan_jam_ux_audit now, then audit the recording ${links.recordingUrl} with the mobile_* tools using sessionId ${links.mobileSessionId}, before you write to the user.`
+      : null;
+  // A failed or cancelled task, or a typed link, has nothing to audit; the snapshot text says what to tell the user.
+  if (!audit) return result;
+  return {
+    ...result,
+    content: [{ type: "text", text: `Usability test ${task.taskId} has finished and its recording is ready. ${audit}` }],
+  };
+}
+
+/**
+ * The store behind tasks/get, tasks/result, tasks/list and tasks/cancel. Those requests reach it
+ * without passing through a tool, so it applies the scopes the matching tools require, and it
+ * settles a submitted Jam capture on every read, as wait_for_usability_result's waiter would.
+ */
+function protocolTaskStore(
+  env: McpServerEnv,
+  owner: McpAuthenticatedOwner,
+  store: ReturnType<typeof createTaskStoreForAuthenticatedOwner>,
+): TaskStore {
+  const allow = (scope: McpScope) => {
+    if (!owner.grantedScopes.includes(scope)) throw new McpError(ErrorCode.InvalidRequest, `Insufficient scope: ${scope}.`);
+  };
+  const settledTask = async (taskId: string) => {
+    await settleCapture(env, owner, taskId);
+    return store.getTask(taskId);
+  };
+  return {
+    createTask: (params, requestId, request, sessionId) => {
+      allow("tests:dispatch");
+      return store.createTask(params, requestId, request, sessionId);
+    },
+    getTask: (taskId) => {
+      allow("runs:read");
+      return settledTask(taskId);
+    },
+    storeTaskResult: (taskId, status, result) => {
+      allow("tests:dispatch");
+      return store.storeTaskResult(taskId, status, result);
+    },
+    getTaskResult: async (taskId) => {
+      allow("runs:read");
+      const task = await store.getTask(taskId);
+      if (!task) throw new McpError(ErrorCode.InvalidParams, `Task not found: ${taskId}`);
+      return backgroundTaskResult(task, store);
+    },
+    updateTaskStatus: (taskId, status, statusMessage) => {
+      allow("runs:cancel");
+      return store.updateTaskStatus(taskId, status, statusMessage);
+    },
+    listTasks: (cursor) => {
+      allow("runs:read");
+      return store.listTasks(cursor);
+    },
+  };
+}
+
+/** Never fails a status read: if the check cannot run, the next read tries again. */
+async function settleCapture(env: McpServerEnv, owner: McpAuthenticatedOwner, taskId: string): Promise<void> {
+  try {
+    await settleSubmittedCapture({ DB: env.DB, JAM_CONNECTION: env.JAM_CONNECTION }, owner.ownerKey, taskId);
+  } catch (error) {
+    console.error("Settling a submitted capture failed", error);
+  }
+}
+
+/**
+ * What a plain create_usability_task call returns. A client without MCP tasks cannot be woken by
+ * the server, but an agent with a shell can wake itself: a background command that polls the
+ * public status endpoint and exits when the test ends brings the agent back to the session.
+ */
+function backgroundPollText(taskId: string, statusUrl: string): string {
+  const seconds = TASK_POLL_INTERVAL_MS / 1_000;
+  const polls = Math.round(BACKGROUND_POLL_LIMIT_MS / TASK_POLL_INTERVAL_MS);
+  return `Task created with taskId ${taskId}. A human tester now runs it, usually for 15-30 minutes.
+
+If you can run a shell command in the background and are told when it ends (for example in Claude Code, Cursor or Codex), start one of these in the background now. It checks ${statusUrl} every ${seconds} seconds and exits once the test is finished, or after ${BACKGROUND_POLL_LIMIT_MS / 3_600_000} hours:
+bash: for i in $(seq ${polls}); do s=$(curl -fsS "${statusUrl}") && echo "$s" | grep -Eq '"(completed|failed|cancelled)"' && { echo "$s"; break; }; sleep ${seconds}; done
+PowerShell: for ($i = 0; $i -lt ${polls}; $i++) { try { $s = (Invoke-RestMethod '${statusUrl}').status; if ($s -in 'completed','failed','cancelled') { $s; break } } catch {}; Start-Sleep ${seconds} }
+Then tell the user the test was sent and that you will analyze the recording as soon as the tester finishes, and end the turn. When the command finishes, call get_usability_result with taskId ${taskId} at once and follow what it returns: for a recording, plan_jam_ux_audit and the audit.
+
+If you cannot run background commands, tell the user the test was sent and check once with get_usability_result.`;
+}
+
+function toolError(text: string): CallToolResult {
+  return { content: [{ type: "text", text }], isError: true };
 }
 
 async function taskResult(

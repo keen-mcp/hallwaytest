@@ -131,7 +131,7 @@ describe("test run MCP app", () => {
     expect(wait?.inputSchema.properties).toEqual({ taskId: expect.objectContaining({ type: "string" }) });
   });
 
-  test("advertises an interactive dispatch tool without task capability", async () => {
+  test("advertises an interactive dispatch tool that can also run as an MCP task", async () => {
     const client = await connectClient();
     const { tools } = await client.listTools();
     const planner = tools.find(({ name }) => name === "plan_usability_test_suite");
@@ -252,7 +252,9 @@ describe("test run MCP app", () => {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     });
     expect(wait).toMatchObject({ execution: { taskSupport: "forbidden" } });
-    expect((client as unknown as { getServerCapabilities(): { tasks?: unknown } }).getServerCapabilities()).not.toHaveProperty("tasks");
+    // Dispatch may run as an MCP task; waiting on a result never does, it keeps a plain request open.
+    expect((client as unknown as { getServerCapabilities(): { tasks?: unknown } }).getServerCapabilities()).toHaveProperty("tasks.requests.tools.call");
+    expect(create).toMatchObject({ execution: { taskSupport: "optional" } });
     expect(wait?.description).toContain("result for a taskId");
     expect(wait?.description).toContain("keeps the request open");
     expect(wait?.description).toContain("15 minutes");
@@ -353,7 +355,7 @@ describe("test run MCP app", () => {
     expect(dispatched).toEqual([{ taskId: expect.any(String), targetUrl: "https://example.test", instructions: "Check the checkout flow" }]);
 
     expect(result).toMatchObject({
-      content: [{ text: `Task created with taskId ${taskId}. A human tester now runs it; check its status with get_usability_result.` }],
+      content: [{ text: expect.stringContaining("A human tester now runs it") }],
       structuredContent: {
         taskId,
         runId: taskId,
@@ -362,6 +364,10 @@ describe("test run MCP app", () => {
         pollAfterSeconds: 10,
       },
     });
+    const text = (result.content as Array<{ text: string }>)[0].text;
+    const createdId = dispatched[0]?.taskId;
+    expect(text).toContain(`https://example.workers.dev/api/tasks/${createdId}/status`);
+    expect(text).toContain(`call get_usability_result with taskId ${createdId}`);
     expect(queries).toContainEqual(expect.stringContaining("-- task-store:create-task"));
     expect(queries).toContainEqual(expect.stringContaining("-- task-store:update-status"));
   });
