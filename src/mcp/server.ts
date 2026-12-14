@@ -209,6 +209,12 @@ const testRunSchema = {
   mobileSessionId: z.string().optional(),
   /** A mobile test the tester finished with their own text instead of a recording: any link or note, unchecked. */
   resultLink: z.string().optional(),
+  /**
+   * Set by a plain create_usability_task call. Some clients, such as Claude Code, show the model only the
+   * structured content when there is any, so the background-polling instructions must live here too.
+   */
+  statusUrl: z.url().optional().describe("Public endpoint that returns only this test's status, for polling."),
+  nextStep: z.string().optional().describe("What to do now that the test was sent: follow it."),
   createdAt: z.string(),
   lastUpdatedAt: z.string(),
 };
@@ -503,7 +509,12 @@ Scope rule: One call per explicitly named task. Never iterate over an entire sui
     const result = await taskResult(await taskStore.getTask(dispatched.taskId), taskStore, false, true);
     if (result.isError) return result;
     const statusUrl = `${hooks.publicOrigin ?? origin}/api/tasks/${dispatched.taskId}/status`;
-    return { ...result, content: [{ type: "text" as const, text: backgroundPollText(dispatched.taskId, statusUrl) }] };
+    const nextStep = backgroundPollText(dispatched.taskId, statusUrl);
+    return {
+      ...result,
+      content: [{ type: "text" as const, text: nextStep }],
+      structuredContent: { ...result.structuredContent, statusUrl, nextStep },
+    };
   });
 
   registerAppTool(
