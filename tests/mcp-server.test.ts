@@ -275,6 +275,10 @@ describe("test run MCP app", () => {
     const docs = readFileSync(resolve("public/docs.html"), "utf8");
     const documented = [...docs.matchAll(/<article class="tool card" id="([a-z_]+)">/g)].map(([, name]) => name);
 
+    const listed = [...docs.matchAll(/<a class="sub" href="#([a-z_]+)">/g)].map(([, name]) => name);
+
+    expect(listed).toEqual(documented);
+    expect(docs).toContain(`The server exposes ${tools.length} tools.`);
     expect(documented.sort()).toEqual(tools.map(({ name }) => name).sort());
   });
 

@@ -3,8 +3,16 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MCP Documentation – Hallway Test</title>
+  <title>Hallway Test MCP documentation: setup and tool reference</title>
   <meta name="description" content="How to connect the Hallway Test MCP server, run usability tests with real people, and the full tool reference." />
+  <link rel="canonical" href="https://mcp.hallwaytest.ai/docs" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Hallway Test" />
+  <meta property="og:url" content="https://mcp.hallwaytest.ai/docs" />
+  <meta property="og:title" content="Hallway Test MCP documentation: setup and tool reference" />
+  <meta property="og:description" content="How to connect the Hallway Test MCP server, run usability tests with real people, and the full tool reference." />
+  <meta property="og:image" content="https://hallwaytest.ai/assets/og-image-navy.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="theme-color" content="#F3F8FF" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon/icon-32.png" />
@@ -182,11 +190,13 @@
       <a class="sub" href="#jam_get_network_requests">jam_get_network_requests</a>
       <a class="sub" href="#setup_mobile_sdk">setup_mobile_sdk</a>
       <a class="sub" href="#list_mobile_apps">list_mobile_apps</a>
+      <a class="sub" href="#list_mobile_recordings">list_mobile_recordings</a>
       <a class="sub" href="#mobile_get_details">mobile_get_details</a>
       <a class="sub" href="#mobile_get_user_events">mobile_get_user_events</a>
       <a class="sub" href="#mobile_get_video_transcript">mobile_get_video_transcript</a>
       <a class="sub" href="#mobile_get_frames">mobile_get_frames</a>
       <a class="sub" href="#mobile_get_errors">mobile_get_errors</a>
+      <a class="sub" href="#mobile_get_metrics">mobile_get_metrics</a>
       <a class="sub" href="#mobile_get_console_logs">mobile_get_console_logs</a>
       <a class="sub" href="#mobile_get_network_requests">mobile_get_network_requests</a>
     </nav>
@@ -311,7 +321,7 @@
 
       <section id="tools">
         <h2>Tool reference</h2>
-        <p>The server exposes 20 tools. You never need to call them by name; this reference shows what your assistant can do and what each tool accepts.</p>
+        <p>The server exposes 24 tools. You never need to call them by name; this reference shows what your assistant can do and what each tool accepts.</p>
 
         <p class="group-label">Planning and testing</p>
 
@@ -335,7 +345,7 @@
               <thead><tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
               <tbody>
                 <tr><td><code>instructions</code></td><td>string</td><td>Yes</td><td>Tester-facing Markdown for one task: Role, Situation, Goal, Stop when, and Test data.</td></tr>
-                <tr><td><code>targetUrl</code></td><td>URL</td><td>No</td><td>The page where the tester starts. For a mobile app, the link testers install the build from, such as a TestFlight link.</td></tr>
+                <tr><td><code>targetUrl</code></td><td>URL</td><td>Yes</td><td>The page where the tester starts. For a mobile app, the link testers install the build from, such as a TestFlight link.</td></tr>
                 <tr><td><code>platform</code></td><td>web, ios, android</td><td>No</td><td>What is tested; <code>web</code> by default. A mobile app needs the Hallway Test SDK in its test build.</td></tr>
                 <tr><td><code>appKey</code></td><td>string</td><td>For ios and android</td><td>The app under test, from <code>list_mobile_apps</code>. The tester's recording attaches itself to the task.</td></tr>
               </tbody>
@@ -747,7 +757,7 @@
         </article>
       </section>
 
-      <footer>Questions or problems? Book a call from your <a href="/app">dashboard</a>.</footer>
+      <footer>Questions or problems? Book a call from your <a href="/app">dashboard</a>. About the service: <a href="https://hallwaytest.ai/">Hallway Test</a>, <a href="https://hallwaytest.ai/usability-testing-mcp">how a test runs</a>, <a href="https://hallwaytest.ai/pricing">pricing</a>.</footer>
     </main>
   </div>
 
