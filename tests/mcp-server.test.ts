@@ -730,38 +730,48 @@ describe("test run MCP app", () => {
       status: "working",
       statusMessage: "Waiting for QA tester",
       narration: "Waiting for QA tester. Check again in 1 second.",
+      step: 3,
     },
     {
       status: "working",
       statusMessage: "QA tester accepted the task",
       narration: "QA tester accepted the task. Check again in 1 second.",
+      step: 4,
     },
     {
       status: "working",
       statusMessage: "QA testing in progress",
       narration: "QA testing in progress. Check again in 1 second.",
+      step: 4,
     },
     {
       status: "completed",
       statusMessage: "Jam capture submitted",
       jamUrl: "https://jam.dev/c/capture-1",
       narration: "Jam capture submitted. View the Jam capture at https://jam.dev/c/capture-1.",
+      step: 5,
     },
-  ])("narrates $statusMessage for model polling", async ({ status, statusMessage, jamUrl, narration }) => {
+  ])("narrates $statusMessage for model polling", async ({ status, statusMessage, jamUrl, narration, step }) => {
     const { client, taskId } = await connectRunClient(status, statusMessage, jamUrl);
 
     const result = await client.callTool({ name: "wait_for_usability_result", arguments: { taskId } });
 
     expect(result).toMatchObject({
-      content: [{ type: "text", text: narration }],
       structuredContent: {
         taskId,
         status,
         statusMessage,
-          pollAfterSeconds: 1,
+        pollAfterSeconds: 1,
+        flowStep: { index: step, total: 5 },
+        statusPageUrl: `https://example.workers.dev/status/${taskId}`,
         ...(jamUrl ? { jamUrl } : {}),
       },
     });
+    // The step line and the status page link come first, then what the tool always said.
+    const text = (result.content as Array<{ text: string }>)[0].text;
+    expect(text).toMatch(new RegExp(`^[▰▱]{5} Step ${step} of 5: `));
+    expect(text.split("\n")[1]).toBe(`Live status: https://example.workers.dev/status/${taskId}`);
+    expect(text.endsWith(`\n\n${narration}`)).toBe(true);
   });
 
   test("rejects a tool call when its OAuth scope was not granted", async () => {
@@ -850,9 +860,17 @@ describe("test run MCP app", () => {
     const result = await client.callTool({ name: "get_usability_result", arguments: { taskId } });
 
     expect(result).toMatchObject({
-      content: [{ type: "text", text: narration }],
       structuredContent: { taskId, status, statusMessage, ...(jamUrl ? { jamUrl } : {}) },
     });
+    const text = (result.content as Array<{ text: string }>)[0].text;
+    if (status === "failed") {
+      // A failed test is outside the step scale, so it carries no step line.
+      expect(text).toBe(narration);
+      expect(result.structuredContent).not.toHaveProperty("flowStep");
+    } else {
+      expect(text).toMatch(/^[▰▱]{5} Step [1-5] of 5: /);
+      expect(text.endsWith(`\n\n${narration}`)).toBe(true);
+    }
   });
 
   test("advertises get_usability_result as the immediate check with the progress widget", async () => {
@@ -913,6 +931,7 @@ describe("test run MCP app", () => {
           title: "Make a purchase",
           status: "working",
           stage: "testing",
+          flowStep: { index: 4, total: 5, id: "testing", label: "A tester is running the test", detail: "testing now" },
           statusMessage: "QA testing in progress",
           targetUrl: "https://shop.example.com",
           createdAt: rows[0].created_at,
@@ -923,6 +942,7 @@ describe("test run MCP app", () => {
           taskId: rows[1].task_id,
           status: "completed",
           stage: "result_ready",
+          flowStep: { index: 5, total: 5, id: "results", label: "Recommendations in your AI" },
           createdAt: rows[1].created_at,
           lastUpdatedAt: rows[1].last_updated_at,
           testPageUrl: `https://example.workers.dev/app?view=tests&test=${rows[1].task_id}`,
@@ -930,6 +950,7 @@ describe("test run MCP app", () => {
       ],
     });
     expect((result.content as Array<{ text: string }>)[0].text).toContain("2 tasks, newest first");
+    expect((result.content as Array<{ text: string }>)[0].text).toContain(`(${rows[0].task_id}): Step 4 of 5, being tested now`);
   });
 
   test("refuses a forged list cursor without throwing", async () => {

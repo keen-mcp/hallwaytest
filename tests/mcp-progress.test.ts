@@ -34,6 +34,33 @@ describe("waitForResultWithProgress", () => {
     expect(stopped).toBe(true);
   });
 
+  test("reads the step line afresh for every heartbeat", async () => {
+    let resolveResult!: (value: string) => void;
+    const result = new Promise<string>((resolve) => { resolveResult = resolve; });
+    const messages: string[] = [];
+    const lines = ["▰▰▰▱▱ Step 3 of 5: Test sent, finding a tester", "▰▰▰▰▱ Step 4 of 5: A tester is running the test"];
+    let heartbeat: (() => Promise<void>) | undefined;
+
+    const waiting = waitForResultWithProgress(
+      result,
+      async (_value, message) => { messages.push(message); },
+      (next) => {
+        heartbeat = next;
+        return () => undefined;
+      },
+      async () => lines.shift() ?? "",
+    );
+
+    await heartbeat!();
+    await heartbeat!();
+    expect(messages).toEqual([
+      "▰▰▰▱▱ Step 3 of 5: Test sent, finding a tester",
+      "▰▰▰▰▱ Step 4 of 5: A tester is running the test",
+    ]);
+    resolveResult("complete");
+    await waiting;
+  });
+
   test("keeps progress values distinct when heartbeat notifications overlap", async () => {
     let resolveResult!: (value: string) => void;
     const result = new Promise<string>((resolve) => { resolveResult = resolve; });

@@ -20,10 +20,9 @@ type ShouldPollTestRunStatus = (status: string) => boolean;
 type PollingTestRunState = (initial: { taskId?: string; status: string }, refreshed: { taskId?: string; status?: string }) => boolean;
 type TestRunStatusUrl = (workerOrigin: string, taskId: string) => string;
 type ProgressState = (run: { status: string; statusMessage?: string }) => {
+  step: { index: number; total: number; id: string } | null;
   label: string;
   detail: string;
-  stage: 0 | 1 | 2 | 3 | 4;
-  progress: number;
   tone: "active" | "done" | "error";
 };
 type PollDelay = (pollAfterSeconds?: number) => number;
@@ -126,39 +125,28 @@ describe("TestRunProgress", () => {
     );
   });
 
-  test("uses live task state for a four-stage progress model", () => {
+  test("shows the shared 5-step scale from live task state", () => {
     expect(testRunProgressState).toBeTypeOf("function");
     expect(testRunProgressState!({ status: "working", statusMessage: "Waiting for QA tester" })).toMatchObject({
-      label: "Sent to the hub",
-      stage: 0,
-      progress: 8,
+      label: "Test sent, finding a tester",
+      step: { index: 3, total: 5, id: "queued" },
       tone: "active",
     });
-    expect(testRunProgressState!({ status: "working", statusMessage: "QA tester accepted the task" })).toMatchObject({
-      label: "Tester assigned",
-      stage: 1,
-      tone: "active",
-    });
-    expect(testRunProgressState!({ status: "working", statusMessage: "QA testing in progress" })).toMatchObject({
-      label: "Testing in progress",
-      stage: 2,
-      tone: "active",
-    });
-    expect(testRunProgressState!({ status: "working", statusMessage: "Processing capture" })).toMatchObject({
-      label: "Processing the recording",
-      stage: 3,
-      tone: "active",
-    });
+    for (const statusMessage of ["QA tester accepted the task", "QA testing in progress", "Processing capture"]) {
+      expect(testRunProgressState!({ status: "working", statusMessage })).toMatchObject({
+        label: "A tester is running the test",
+        step: { index: 4, id: "testing" },
+        tone: "active",
+      });
+    }
     expect(testRunProgressState!({ status: "completed", statusMessage: "Capture ready" })).toMatchObject({
-      label: "Capture ready",
-      stage: 4,
-      progress: 100,
+      label: "Recommendations in your AI",
+      step: { index: 5, id: "results" },
       tone: "done",
     });
-    expect(testRunProgressState!({ status: "failed" })).toMatchObject({ label: "Test failed", tone: "error" });
-    expect(testRunProgressState!({ status: "cancelled" })).toMatchObject({ label: "Test cancelled", tone: "error" });
+    expect(testRunProgressState!({ status: "failed" })).toMatchObject({ label: "Test failed", step: null, tone: "error" });
+    expect(testRunProgressState!({ status: "cancelled" })).toMatchObject({ label: "Test cancelled", step: null, tone: "error" });
   });
-
   test("schedules each refresh from the server poll interval", () => {
     expect(testRunPollDelay).toBeTypeOf("function");
     expect(testRunPollDelay!(2.5)).toBe(2_500);
@@ -181,5 +169,6 @@ describe("TestRunProgress", () => {
     expect(source).not.toContain("Run: {refreshedRun.runId}");
     expect(source).toContain('role="progressbar"');
     expect(source).toContain("Open Jam");
+    expect(source).toContain("Open live status");
   });
 });

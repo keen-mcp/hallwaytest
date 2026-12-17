@@ -1,6 +1,7 @@
 import { ExternalLink, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useWebplusGlobal } from "../../hooks/use-webplus-global";
+import { FLOW_ETA, FLOW_STEPS, FLOW_STEP_LABELS, FLOW_TOTAL, flowStepFor, type FlowStep } from "../../../mcp/flow-steps";
 
 type TestRunProgressData = Record<string, unknown> & {
   runId?: string;
@@ -8,6 +9,7 @@ type TestRunProgressData = Record<string, unknown> & {
   status: string;
   statusMessage?: string;
   jamUrl?: string;
+  statusPageUrl?: string;
   pollAfterSeconds?: number;
 };
 
@@ -27,6 +29,7 @@ export function mapTestRunProgressData(
     ...(typeof output.status === "string" ? { status: output.status } : {}),
     ...(typeof output.statusMessage === "string" ? { statusMessage: output.statusMessage } : {}),
     ...(typeof output.jamUrl === "string" ? { jamUrl: output.jamUrl } : {}),
+    ...(typeof output.statusPageUrl === "string" ? { statusPageUrl: output.statusPageUrl } : {}),
     ...(typeof output.pollAfterSeconds === "number" ? { pollAfterSeconds: output.pollAfterSeconds } : {}),
     status: typeof output.status === "string"
       ? output.status
@@ -71,39 +74,30 @@ export function testRunPollDelay(pollAfterSeconds?: number): number {
 }
 
 export type TestRunProgress = {
+  /** Where the test is on the shared 5-step scale; null once it failed or was cancelled. */
+  step: FlowStep | null;
   label: string;
   detail: string;
-  stage: 0 | 1 | 2 | 3 | 4;
-  progress: number;
   tone: "active" | "done" | "error";
 };
 
+/** The widget shows the same scale as the tool answers and the status page (src/mcp/flow-steps.ts). */
 export function testRunProgressState(testRun: Pick<TestRunProgressData, "status" | "statusMessage">): TestRunProgress {
-  if (testRun.status === "completed") {
-    return { label: "Capture ready", detail: "The recording is ready to analyze.", stage: 4, progress: 100, tone: "done" };
-  }
   if (testRun.status === "failed") {
-    return { label: "Test failed", detail: "The test run did not complete.", stage: 4, progress: 100, tone: "error" };
+    return { step: null, label: "Test failed", detail: "The test run did not complete.", tone: "error" };
   }
   if (testRun.status === "cancelled") {
-    return { label: "Test cancelled", detail: "This test run was cancelled.", stage: 4, progress: 100, tone: "error" };
+    return { step: null, label: "Test cancelled", detail: "This test run was cancelled.", tone: "error" };
   }
-
-  const message = testRun.statusMessage?.toLowerCase() ?? "";
-  // Progress is calibrated so the bar tip lands under the active column label (Assigned ~6%,
-  // Testing ~37%, Processing ~62%, Ready 100%) — otherwise the fill reads as the next stage.
-  if (message.includes("processing")) {
-    return { label: "Processing the recording", detail: "Transcribing audio and preparing frames…", stage: 3, progress: 68, tone: "active" };
-  }
-  if (message.includes("testing in progress")) {
-    return { label: "Testing in progress", detail: "The tester is running the session…", stage: 2, progress: 42, tone: "active" };
-  }
-  if (message.includes("accepted")) {
-    return { label: "Tester assigned", detail: "A tester picked up the task…", stage: 1, progress: 20, tone: "active" };
-  }
-  return { label: "Sent to the hub", detail: "Waiting for a tester to pick it up…", stage: 0, progress: 8, tone: "active" };
+  const step = flowStepFor(testRun.status, testRun.statusMessage)!;
+  const done = step.index === step.total;
+  return {
+    step,
+    label: step.label,
+    detail: done ? "The recording is ready to analyze." : step.detail ? `Now: ${step.detail}` : "",
+    tone: done ? "done" : "active",
+  };
 }
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -160,15 +154,16 @@ export default function TestRunProgress() {
     };
   }, [taskId, testRun.pollAfterSeconds, testRun.status]);
 
-  const barColor = progress.tone === "error" ? "bg-muted-foreground" : "bg-accent";
+  const step = progress.step;
+  const statusPageUrl = refreshedRun.statusPageUrl ?? testRun.statusPageUrl;
 
   return (
     <section className="border border-border bg-card p-5 text-card-foreground shadow-sm" aria-live="polite">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-muted-foreground">Usability test</p>
+          <p className="text-xs font-medium text-muted-foreground">{step ? `Step ${step.index} of ${step.total}` : "Usability test"}</p>
           <h2 className="mt-1 text-base font-semibold tracking-tight">{progress.label}</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">{progress.detail}</p>
+          <p className="mt-0.5 min-h-4 text-xs text-muted-foreground">{progress.detail}</p>
         </div>
         {progress.tone === "active" && (
           <LoaderCircle className="mt-0.5 size-4 shrink-0 text-accent motion-safe:animate-spin" aria-hidden="true" />
@@ -180,26 +175,34 @@ export default function TestRunProgress() {
         )}
       </div>
 
-      <div className="mt-5" role="progressbar" aria-label="Usability test progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.progress}>
-        <div className="h-1.5 overflow-hidden bg-muted">
-          <div className={`h-full ${barColor} transition-[width] duration-500 motion-reduce:transition-none`} style={{ width: `${progress.progress}%` }} />
-        </div>
-        <div className="mt-2 grid grid-cols-4 text-[11px] font-medium text-muted-foreground">
-          <span className={progress.stage >= 1 ? "text-foreground" : undefined}>Assigned</span>
-          <span className={`text-center ${progress.stage >= 2 ? "text-foreground" : ""}`}>Testing</span>
-          <span className={`text-center ${progress.stage >= 3 ? "text-foreground" : ""}`}>Processing</span>
-          <span className={`text-right ${progress.stage >= 4 ? "text-foreground" : ""}`}>Ready</span>
+      {/* Five segments, one per step of the shared scale; steps 1-2 happened before the test. */}
+      <div className="mt-5" role="progressbar" aria-label="Usability test progress" aria-valuemin={0} aria-valuemax={FLOW_TOTAL} aria-valuenow={step?.index ?? 0} aria-valuetext={step ? `Step ${step.index} of ${step.total}: ${step.label}` : progress.label}>
+        <div className="grid grid-cols-5 gap-1">
+          {FLOW_STEPS.map((id, i) => (
+            <div
+              key={id}
+              title={FLOW_STEP_LABELS[id]}
+              className={`h-1.5 ${!step ? "bg-muted" : i + 1 < step.index || progress.tone === "done" ? "bg-foreground" : i + 1 === step.index ? "bg-accent" : "bg-muted"}`}
+            />
+          ))}
         </div>
       </div>
 
       {/* One fixed footer line for every state so the widget never changes height. */}
-      <p className="mt-4 min-h-4 text-xs text-muted-foreground">
-        {progress.tone === "active"
-          ? "Usually takes 10–30 min — you can come back later."
-          : refreshedRun.jamUrl
-            ? "Ask me to analyze this recording."
-            : ""}
-      </p>
+      <div className="mt-4 flex min-h-4 items-center justify-between gap-3 text-xs text-muted-foreground">
+        <p>
+          {progress.tone === "active"
+            ? `Usually ${FLOW_ETA.replace(/^usually /, "")}. You can come back later.`
+            : refreshedRun.jamUrl
+              ? "Ask me to analyze this recording."
+              : ""}
+        </p>
+        {statusPageUrl && (
+          <a className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={statusPageUrl} target="_blank" rel="noreferrer">
+            Open live status <ExternalLink className="size-3" aria-hidden="true" />
+          </a>
+        )}
+      </div>
     </section>
   );
 }

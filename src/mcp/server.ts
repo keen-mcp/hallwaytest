@@ -15,6 +15,7 @@ import type { MediaUsage } from "../mobile/media-usage";
 import { SETUP_MOBILE_SDK_TOOL, setupMobileSdk, type SetupArgs } from "../mobile/sdk-setup";
 import { SHARED_JAM_CONNECTION_KEY } from "../jam/jam-oauth";
 import { TEST_REQUEST_COST } from "../credits/ledger";
+import { flowStepFor, progressHeader, progressLine, statusPageUrl, type FlowStep } from "./flow-steps";
 import { MCP_INSTRUCTIONS } from "./instructions";
 import { waitForResultWithProgress } from "./progress";
 import { registerMcpPrompts } from "./prompts";
@@ -197,6 +198,15 @@ OUTPUT — PHASE 2 (only after user explicitly confirms which fixes to implement
 - Verify each change.
 - Report: file changed, linked evidence timecode, observable acceptance criteria, any unverified behavior.`;
 
+/** Where a test is on the shared 5-step scale (src/mcp/flow-steps.ts). */
+const flowStepSchema = z.object({
+  index: z.number().int().min(1),
+  total: z.number().int().min(1),
+  id: z.string(),
+  label: z.string(),
+  detail: z.string().optional(),
+});
+
 const testRunSchema = {
   runId: taskIdSchema,
   taskId: taskIdSchema,
@@ -215,6 +225,9 @@ const testRunSchema = {
    */
   statusUrl: z.url().optional().describe("Public endpoint that returns only this test's status, for polling."),
   nextStep: z.string().optional().describe("What to do now that the test was sent: follow it."),
+  /** The shared 5-step scale; absent for a failed or cancelled test, which is outside it. */
+  flowStep: flowStepSchema.optional().describe("Where the test is on the 5-step scale. Show it to the user as \"Step index of total: label\"."),
+  statusPageUrl: z.url().optional().describe("Public page with this test's live progress. Give it to the user."),
   createdAt: z.string(),
   lastUpdatedAt: z.string(),
 };
@@ -229,6 +242,7 @@ const taskListSchema = {
     title: z.string().optional(),
     status: taskStatusSchema,
     stage: testStageSchema,
+    flowStep: flowStepSchema.optional(),
     statusMessage: z.string().optional(),
     targetUrl: z.string().optional(),
     createdAt: z.string(),
@@ -311,14 +325,16 @@ export function createMcpServer(
   const taskStore = createTaskStoreForAuthenticatedOwner(env.DB, authenticatedOwner, {
     cursorSigningSecret: env.TASK_CURSOR_SIGNING_SECRET,
   });
+  const origin = assetsOrigin(env.ASSETS_URL);
+  // Links people open in a browser, such as the status page, use the Worker's public origin.
+  const pageOrigin = hooks.publicOrigin ?? origin;
   const server = new McpServer({ name: "hallwaytest", version: "0.1.0" }, {
     instructions: MCP_INSTRUCTIONS,
     // MCP tasks: a client that supports them runs create_usability_task in the background, polls
     // tasks/get every pollInterval and fetches tasks/result once the tester is done.
-    taskStore: protocolTaskStore(env, authenticatedOwner, taskStore),
+    taskStore: protocolTaskStore(env, authenticatedOwner, taskStore, pageOrigin),
     capabilities: { tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } } },
   });
-  const origin = assetsOrigin(env.ASSETS_URL);
   const resourceMeta = {
     ui: {
       prefersBorder: true,
@@ -431,6 +447,8 @@ ${taskMarkdownFormattingRules}
 ${testDataSpecialCaseRules}
 Ask the user which login credentials the tester should use, then substitute the real answer into the instructions before calling this tool.
 
+PROGRESS: every result about a test starts with a progress line ("▰▰▰▱▱ Step 3 of 5: ...") and a live status link. Whatever you tell the user below, show those two lines too, each on its own line.
+
 AFTER THE CALL - it depends on how your client ran it:
 A. As a background task (MCP tasks): your client checks the task every ${TASK_POLL_INTERVAL_MS / 1_000} seconds by itself. Tell the user the taskId and exactly: "A real person is now running this test. It usually takes 15-30 minutes. I'll analyze the recording as soon as the tester finishes." Then end the turn. Do not call get_usability_result or wait_for_usability_result for this task. When the task finishes, its result comes back into this session: follow the instructions in that result at once.
 B. As a plain call, it returns the dispatched taskId immediately, with a public status URL and a ready background command for bash and PowerShell.
@@ -482,7 +500,7 @@ Scope rule: One call per explicitly named task. Never iterate over an entire sui
         if (!task) throw new Error(`Task ${extra.taskId} not found`);
         return task;
       },
-      getTaskResult: async (_args, extra) => backgroundTaskResult(await taskStore.getTask(extra.taskId), taskStore),
+      getTaskResult: async (_args, extra) => backgroundTaskResult(await taskStore.getTask(extra.taskId), taskStore, pageOrigin),
     },
   );
 
@@ -506,10 +524,11 @@ Scope rule: One call per explicitly named task. Never iterate over an entire sui
     }
     const dispatched = await dispatchTest(parsed.data as Parameters<typeof dispatchTest>[0], extra.requestId);
     if ("refused" in dispatched) return dispatched.refused;
-    const result = await taskResult(await taskStore.getTask(dispatched.taskId), taskStore, false, true);
-    if (result.isError) return result;
-    const statusUrl = `${hooks.publicOrigin ?? origin}/api/tasks/${dispatched.taskId}/status`;
-    const nextStep = backgroundPollText(dispatched.taskId, statusUrl);
+    const task = await taskStore.getTask(dispatched.taskId);
+    const result = await taskResult(task, taskStore, { pageOrigin, created: true });
+    if (result.isError || !task) return result;
+    const statusUrl = `${pageOrigin}/api/tasks/${dispatched.taskId}/status`;
+    const nextStep = `${progressHeaderFor(task, pageOrigin)}\n\n${backgroundPollText(dispatched.taskId, statusUrl)}`;
     return {
       ...result,
       content: [{ type: "text" as const, text: nextStep }],
@@ -541,7 +560,7 @@ REQUIRED NEXT STEP: As soon as this tool returns a JamDev link or a mobile recor
       if (denied) return denied;
 
       const result = await waitForTaskCompletion(env, authenticatedOwner, taskStore, taskId, extra);
-      return taskResult(result.task, taskStore, result.resume);
+      return taskResult(result.task, taskStore, { pageOrigin, resume: result.resume });
     },
   );
 
@@ -565,7 +584,7 @@ When the result has a jamUrl, call plan_jam_ux_audit next and audit that recordi
       if (denied) return denied;
       // Without this, a Jam capture only becomes ready while wait_for_usability_result is running.
       await settleCapture(env, authenticatedOwner, taskId);
-      return taskResult(await taskStore.getTask(taskId), taskStore, false, false, "snapshot");
+      return taskResult(await taskStore.getTask(taskId), taskStore, { pageOrigin, mode: "snapshot" });
     },
   );
 
@@ -591,12 +610,12 @@ When the result has a jamUrl, call plan_jam_ux_audit next and audit that recordi
       } catch {
         return { content: [{ type: "text" as const, text: "That cursor is not valid. Call list_usability_tasks without a cursor." }], isError: true };
       }
-      const pageOrigin = hooks.publicOrigin ?? origin;
       const tasks = await Promise.all(page.tasks.map(async (task) => ({
         taskId: task.taskId,
         ...(task.run.instructions ? { title: deriveTaskTitle(task.run.instructions, task.taskId) } : {}),
         status: task.status,
         stage: testStage(task.status, task.run.status),
+        ...withFlowStep(flowStepFor(task.status, task.statusMessage, task.run.status)),
         ...(task.statusMessage ? { statusMessage: task.statusMessage } : {}),
         ...(task.run.targetUrl ? { targetUrl: task.run.targetUrl } : {}),
         createdAt: task.createdAt,
@@ -606,7 +625,8 @@ When the result has a jamUrl, call plan_jam_ux_audit next and audit that recordi
       })));
       const lines = tasks.map((task) => {
         const result = "jamUrl" in task ? task.jamUrl : "recordingUrl" in task ? task.recordingUrl : "resultLink" in task ? task.resultLink : null;
-        return `- ${task.title ? `"${task.title}" ` : ""}(${task.taskId}): ${STAGE_LABELS[task.stage]}${task.targetUrl ? ` on ${task.targetUrl}` : ""}, created ${task.createdAt}. Page: ${task.testPageUrl}${result ? `. Result: ${result}` : ""}`;
+        const step = "flowStep" in task && task.flowStep ? `Step ${task.flowStep.index} of ${task.flowStep.total}, ` : "";
+        return `- ${task.title ? `"${task.title}" ` : ""}(${task.taskId}): ${step}${STAGE_LABELS[task.stage]}${task.targetUrl ? ` on ${task.targetUrl}` : ""}, created ${task.createdAt}. Page: ${task.testPageUrl}${result ? `. Result: ${result}` : ""}`;
       });
       return {
         content: [{
@@ -635,7 +655,7 @@ When the result has a jamUrl, call plan_jam_ux_audit next and audit that recordi
       const denied = requireScope(authenticatedOwner, "runs:cancel");
       if (denied) return denied;
       await taskStore.updateTaskStatus(taskId, "cancelled", "Cancelled by user");
-      return taskResult(await taskStore.getTask(taskId), taskStore);
+      return taskResult(await taskStore.getTask(taskId), taskStore, { pageOrigin });
     },
   );
 
@@ -790,7 +810,12 @@ async function waitForTaskCompletion(
         method: "notifications/progress",
         params: { progressToken, progress, message },
       });
-  await reportProgress(3, task.statusMessage ?? "Waiting for QA tester");
+  // The message is the same step line the tool's answer opens with, read afresh for every notification.
+  const stepMessage = (current: Awaited<ReturnType<typeof taskStore.getTask>>) => {
+    const step = current ? flowStepFor(current.status, current.statusMessage) : null;
+    return step ? progressLine(step) : current?.statusMessage ?? "Waiting for QA tester";
+  };
+  await reportProgress(3, stepMessage(task));
 
   const waiter = env.QA_RUN_WAITER.get(env.QA_RUN_WAITER.idFromName(`${authenticatedOwner.ownerKey}:${taskId}`));
   const response = await waitForResultWithProgress(
@@ -798,6 +823,8 @@ async function waitForTaskCompletion(
       headers: { "x-authenticated-owner-id": authenticatedOwner.ownerKey },
     }),
     reportProgress,
+    undefined,
+    async () => stepMessage(await taskStore.getTask(taskId)),
   );
   return { task: await taskStore.getTask(taskId), resume: response.status === 504 };
 }
@@ -809,6 +836,7 @@ async function waitForTaskCompletion(
 async function backgroundTaskResult(
   task: Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>,
   taskStore: ReturnType<typeof createTaskStoreForAuthenticatedOwner>,
+  pageOrigin: string,
 ): Promise<CallToolResult> {
   // Only a refused request fails here (the hub cancels instead), and its stored result says why.
   if (task?.status === "failed") {
@@ -818,7 +846,7 @@ async function backgroundTaskResult(
       // No stored result: fall through to the status text.
     }
   }
-  const result = await taskResult(task, taskStore, false, false, "snapshot");
+  const result = await taskResult(task, taskStore, { pageOrigin, mode: "snapshot" });
   if (!task || !("structuredContent" in result)) return result;
   const links = (result.structuredContent ?? {}) as { jamUrl?: string; recordingUrl?: string; mobileSessionId?: string };
   const audit = links.jamUrl
@@ -830,7 +858,7 @@ async function backgroundTaskResult(
   if (!audit) return result;
   return {
     ...result,
-    content: [{ type: "text", text: `Usability test ${task.taskId} has finished and its recording is ready. ${audit}` }],
+    content: [{ type: "text", text: `${progressHeaderFor(task, pageOrigin)}\n\nUsability test ${task.taskId} has finished and its recording is ready. ${audit}` }],
   };
 }
 
@@ -843,6 +871,7 @@ function protocolTaskStore(
   env: McpServerEnv,
   owner: McpAuthenticatedOwner,
   store: ReturnType<typeof createTaskStoreForAuthenticatedOwner>,
+  pageOrigin: string,
 ): TaskStore {
   const allow = (scope: McpScope) => {
     if (!owner.grantedScopes.includes(scope)) throw new McpError(ErrorCode.InvalidRequest, `Insufficient scope: ${scope}.`);
@@ -868,7 +897,7 @@ function protocolTaskStore(
       allow("runs:read");
       const task = await store.getTask(taskId);
       if (!task) throw new McpError(ErrorCode.InvalidParams, `Task not found: ${taskId}`);
-      return backgroundTaskResult(task, store);
+      return backgroundTaskResult(task, store, pageOrigin);
     },
     updateTaskStatus: (taskId, status, statusMessage) => {
       allow("runs:cancel");
@@ -912,20 +941,32 @@ function toolError(text: string): CallToolResult {
   return { content: [{ type: "text", text }], isError: true };
 }
 
+type TaskResultOptions = {
+  /** Origin for the public status page link. */
+  pageOrigin: string;
+  /** A wait segment ended while the tester still works: the model must call the wait tool again, silently. */
+  resume?: boolean;
+  /** The task was just created. */
+  created?: boolean;
+  /** "snapshot" is read by a model that will not be woken up later; "wait" by one that keeps waiting. */
+  mode?: "wait" | "snapshot";
+};
+
 async function taskResult(
   task: Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>,
   taskStore: ReturnType<typeof createTaskStoreForAuthenticatedOwner>,
-  resume = false,
-  created = false,
-  mode: "wait" | "snapshot" = "wait",
+  { pageOrigin, resume = false, created = false, mode = "wait" }: TaskResultOptions,
 ) {
   if (!task) {
     return { content: [{ type: "text" as const, text: "Test run not found." }], isError: true };
   }
 
+  const step = flowStepFor(task.status, task.statusMessage);
   const structuredContent = {
     ...taskBridgeData(task),
     ...(await resultLinksFor(task, taskStore)),
+    ...withFlowStep(step),
+    statusPageUrl: statusPageUrl(pageOrigin, task.taskId),
   };
   const statusNarration = task.statusMessage ?? `Test run is ${task.status}`;
   // A snapshot is read by a model that will not be woken up later, so it must hand control back
@@ -937,10 +978,13 @@ async function taskResult(
         ? `${statusNarration}. The task is complete, but no recording link was stored; point the user to their dashboard.`
         : `${statusNarration}. Not finished yet. Tell the user and stop; check again with get_usability_result when they ask.`
     : `${statusNarration}. Check again in ${structuredContent.pollAfterSeconds} second${structuredContent.pollAfterSeconds === 1 ? "" : "s"}.`;
+  // Every answer the model may relay opens with the step line. A resumed wait is not relayed, and a
+  // failed or cancelled test is outside the scale, so those carry no header.
+  const header = !resume && step ? `${progressHeader(step, structuredContent.statusPageUrl)}\n\n` : "";
   return {
     content: [{
       type: "text" as const,
-      text: resume
+      text: header + (resume
         ? `The 15-minute wait segment expired while the QA tester is still working. Do not write to the user. Immediately call wait_for_usability_result again with taskId ${task.taskId} in this same assistant turn.`
         : created
           ? `Task created with taskId ${task.taskId}. A human tester now runs it; check its status with get_usability_result.`
@@ -950,10 +994,24 @@ async function taskResult(
             ? `${statusNarration}. The mobile app recording is at ${structuredContent.recordingUrl}; audit it with the mobile_* tools using sessionId ${structuredContent.mobileSessionId}.`
             : "resultLink" in structuredContent && structuredContent.resultLink
               ? `${statusNarration}. The tester attached no recording, only this link or note: ${structuredContent.resultLink}. There is no recording for the mobile_* tools; tell the user what the tester sent.`
-              : pollNarration,
+              : pollNarration),
     }],
     structuredContent,
   };
+}
+
+/** The step header for a task, or nothing for a failed or cancelled one. */
+function progressHeaderFor(
+  task: NonNullable<Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>>,
+  pageOrigin: string,
+): string {
+  const step = flowStepFor(task.status, task.statusMessage);
+  return step ? progressHeader(step, statusPageUrl(pageOrigin, task.taskId)) : "";
+}
+
+/** The flowStep field of a result, left out for a test outside the scale. */
+function withFlowStep(step: FlowStep | null): { flowStep: FlowStep } | Record<never, never> {
+  return step ? { flowStep: step } : {};
 }
 
 function taskBridgeData(task: NonNullable<Awaited<ReturnType<ReturnType<typeof createTaskStoreForAuthenticatedOwner>["getTask"]>>>) {
