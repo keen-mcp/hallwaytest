@@ -1,1 +1,1 @@
-export const TEST_RUN_PROGRESS_ASSET_HASH = "f2840e5a78f6";
+export const TEST_RUN_PROGRESS_ASSET_HASH = "c955cf0ddbde";

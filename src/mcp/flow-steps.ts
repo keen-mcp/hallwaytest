@@ -1,17 +1,18 @@
 /**
  * The one step scale a customer sees on hallwaytest.ai, on the MCP sign-in page, in every tool
- * answer, in the widget and on the public status page. Steps 1-2 happen on the website and the
+ * answer, in the widget and on the public status page. Steps 1-2 happen on the website (the test form,
+ * which also offers ready-made tests for people who do not know what to test yet) and the
  * sign-in page; steps 3-5 are the test itself. The website keeps the same ids and names, so a
  * person who saw "Step 2 of 5" there reads "Step 3 of 5" here as the next step of the same path.
  *
  * Pure and dependency-free: the Worker, the widget and the status page all import it.
  */
-export const FLOW_STEPS = ["choose", "connect", "queued", "testing", "results"] as const;
+export const FLOW_STEPS = ["describe", "connect", "queued", "testing", "results"] as const;
 export type FlowStepId = (typeof FLOW_STEPS)[number];
 export const FLOW_TOTAL = FLOW_STEPS.length;
 
 export const FLOW_STEP_LABELS: Record<FlowStepId, string> = {
-  choose: "Describe or pick a test",
+  describe: "Describe your test",
   connect: "Connect Hallway Test to your AI",
   queued: "Test sent, finding a tester",
   testing: "A tester is running the test",
