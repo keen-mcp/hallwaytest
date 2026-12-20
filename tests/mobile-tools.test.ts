@@ -159,6 +159,16 @@ describe("mobile MCP tools", () => {
     });
   });
 
+  test("microphone audio muxed into the video, as the SDKs write it (manifest.audio null)", async () => {
+    const call = await tools();
+    const withMic = await upload(APP_KEY, { manifest: { audio: null, video: { file: "screen.mp4", hasAudio: true } } });
+    expect((await call("mobile_get_details", { sessionId: withMic })).json()).toMatchObject({ microphoneAudio: true });
+    const noMic = await upload(APP_KEY, { manifest: { audio: null, video: { file: "screen.mp4", hasAudio: false } } });
+    expect((await call("mobile_get_details", { sessionId: noMic })).json()).toMatchObject({ microphoneAudio: false });
+    const noVideo = await upload(APP_KEY, { manifest: { audio: null, video: null } });
+    expect((await call("mobile_get_details", { sessionId: noVideo })).json()).toMatchObject({ microphoneAudio: null });
+  });
+
   test("name the framework a recording came from", () => {
     expect(frameworkOf({ id: "shop", framework: "native" })).toBe("native");
     expect(frameworkOf({ id: "shop", framework: "react-native" })).toBe("react-native");

@@ -245,7 +245,9 @@ export function createMobileTools(env: MobileMediaEnv, ownerKey: string, viewerO
         screenVideo: files.some((f) => f.name === "screen.mp4"),
         microphoneAudio: windows
           ? Boolean(manifest?.video?.hasAudio && manifest?.capture?.microphone)
-          : manifest?.audio ? Boolean(manifest.audio.enabled ?? manifest.audio.file ?? true) : null,
+          // The SDKs mux the microphone into screen.mp4 (video.hasAudio); manifest.audio exists only when they could not.
+          : manifest?.audio ? Boolean(manifest.audio.enabled ?? manifest.audio.file ?? true)
+          : typeof manifest?.video?.hasAudio === "boolean" ? manifest.video.hasAudio : null,
         ...(windows ? { windows: windowsDetails(manifest) } : {}),
         pauses: pausesOf(manifest, events).length,
         eventCounts: counts,

@@ -849,7 +849,7 @@ export function androidNativeSteps(input: SetupArgs & { origin: string; appKey: 
       title: "Pass links that arrive while the app runs",
       file: input.mainActivityFile ?? "the launcher Activity",
       changes: [
-        { where: "imports", code: "import ai.hallwaytest.android.HallwayTest" },
+        { where: "imports (android.content.Intent too, if the file does not import it yet)", code: "import ai.hallwaytest.android.HallwayTest\nimport android.content.Intent" },
         { where: "onNewIntent(intent: Intent): add the override if missing; if it exists, put this first, after super.onNewIntent(intent)", code: "if (HallwayTest.handleIntent(intent)) return" },
       ],
       keep: "The app's own link handling (handleIntent returns true only for hallwaytest links).",
@@ -862,7 +862,7 @@ export function androidNativeSteps(input: SetupArgs & { origin: string; appKey: 
       title: "Name screens from navigation",
       file: "where the app creates its NavController (rememberNavController() in Compose, or findNavController() in the host Activity or Fragment)",
       changes: [
-        { where: "imports", code: "import ai.hallwaytest.android.HallwayTest\nimport ai.hallwaytest.android.navigation.trackNavigation" },
+        { where: "imports (LaunchedEffect only for Compose, if the file does not import it yet)", code: "import ai.hallwaytest.android.HallwayTest\nimport ai.hallwaytest.android.navigation.trackNavigation\nimport androidx.compose.runtime.LaunchedEffect" },
         { where: "Compose: right after val navController = rememberNavController()", code: "LaunchedEffect(navController) { HallwayTest.trackNavigation(navController) }" },
         { where: "Fragments: once the NavController exists (onCreate of the host Activity, after setContentView)", code: "HallwayTest.trackNavigation(navController)" },
       ],
