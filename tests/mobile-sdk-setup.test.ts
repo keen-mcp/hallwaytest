@@ -476,6 +476,48 @@ describe("setup_mobile_sdk", () => {
     });
   });
 
+  describe("SDK 0.5.0: release builds include the SDK", () => {
+    const pom = (v: string) => `sdk/maven/ai/hallwaytest/hallwaytest-android/${v}/hallwaytest-android-${v}.pom`;
+    const SDK_050 = [
+      "sdk/hallwaytest-react-native-0.5.0.tgz",
+      "sdk/HallwayTestKit-0.5.0.xcframework.zip", "sdk/HallwayTestKit-0.5.0.podspec",
+      "sdk/maven/ai/hallwaytest/hallwaytest-android/0.5.0/hallwaytest-android-0.5.0.aar", pom("0.5.0"),
+    ];
+    const TESTER_TITLES = /tester|App ID for tester/i;
+
+    test("Expo with tester-build inputs: no tester steps, no release.bundleIds, the store warning", async () => {
+      addApp("ht_live_one", "One");
+      const { plan, text } = await (await tool({ sdk: SDK_050 }))({
+        framework: "expo", appKey: "ht_live_one", buildSystem: "eas", buildTargets: ["testers"], appId: "com.acme.app", testerBuilds: true,
+      });
+      expect(plan.sdk.version).toBe("0.5.0");
+      expect(plan.steps.filter((s) => TESTER_TITLES.test(s.title))).toEqual([]);
+      expect(text).not.toContain("release.bundleIds");
+      expect(text).not.toContain("HALLWAYTEST_IN_RELEASE");
+      const install = step(plan, "Install the package")!.note!;
+      expect(install).toContain("The SDK also runs in release builds");
+      expect(install).toContain('platforms.android.buildTypes ["debug"]');
+    });
+
+    test("ios-native: configure without releaseBundleIds, no TestFlight steps", async () => {
+      const { plan, text } = await (await tool({ sdk: SDK_050 }))({ framework: "ios-native", appName: "Shop", iosTarget: "Shop", entryFile: "Shop/ShopApp.swift", infoPlist: "Shop/Info.plist", appId: "com.acme.shop" });
+      expect(plan.sdk.version).toBe("0.5.0");
+      expect(plan.steps.filter((s) => TESTER_TITLES.test(s.title))).toEqual([]);
+      expect(code(step(plan, "Start the SDK"))).not.toContain("releaseBundleIds");
+      expect(step(plan, "Start the SDK")!.note).toContain("enabled: false");
+      expect(text).not.toContain("not in releaseBundleIds");
+    });
+
+    test("android-native with testerBuilds: configure without releaseApplicationIds, no tester check", async () => {
+      const { plan, text } = await (await tool({ sdk: SDK_050 }))({ framework: "android-native", appName: "Shop", entryFile: "app/src/main/java/com/acme/shop/ShopApp.kt", testerBuilds: true, appId: "com.acme.shop" });
+      expect(plan.sdk.version).toBe("0.5.0");
+      expect(plan.steps.filter((s) => TESTER_TITLES.test(s.title))).toEqual([]);
+      expect(code(step(plan, "Start the SDK"))).not.toContain("releaseApplicationIds");
+      expect(step(plan, "Add the SDK")!.note).toContain("enabled = false");
+      expect(text).not.toContain("releaseApplicationIds");
+    });
+  });
+
   describe("android-native", () => {
     const pom = (v: string) => `sdk/maven/ai/hallwaytest/hallwaytest-android/${v}/hallwaytest-android-${v}.pom`;
     const ANDROID = ["sdk/hallwaytest-react-native-0.4.0.tgz", `sdk/maven/ai/hallwaytest/hallwaytest-android/0.4.0/hallwaytest-android-0.4.0.aar`, pom("0.4.0")];
