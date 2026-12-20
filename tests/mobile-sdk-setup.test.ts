@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, test } from "vitest";
 import { createMcpServer } from "../src/mcp/server";
-import { latestIosSdk, latestSdk, type SetupStep } from "../src/mobile/sdk-setup";
+import { latestAndroidSdk, latestIosSdk, latestSdk, mavenFileOf, sdkFileOf, type SetupStep } from "../src/mobile/sdk-setup";
 import { d1, migratedSqlite } from "./support/sqlite-d1";
 
 const OWNER = "00000000-0000-4000-8000-0000000000aa";
@@ -473,6 +473,100 @@ describe("setup_mobile_sdk", () => {
       const bucket = bucketWith(["sdk/HallwayTestKit-0.3.0.podspec", "sdk/HallwayTestKit-0.10.0.podspec", "sdk/HallwayTestKit-0.10.0.xcframework.zip", "sdk/HallwayTestKit-0.9.1.podspec"]);
       expect(await latestIosSdk(bucket)).toEqual({ file: "HallwayTestKit-0.10.0.podspec", version: "0.10.0" });
       expect(await latestSdk(bucket)).toBeNull();
+    });
+  });
+
+  describe("android-native", () => {
+    const pom = (v: string) => `sdk/maven/ai/hallwaytest/hallwaytest-android/${v}/hallwaytest-android-${v}.pom`;
+    const ANDROID = ["sdk/hallwaytest-react-native-0.4.0.tgz", `sdk/maven/ai/hallwaytest/hallwaytest-android/0.4.0/hallwaytest-android-0.4.0.aar`, pom("0.4.0")];
+
+    test("Compose with navigation, OkHttp and a scheme: repository, dependencies, configure, links, screens, network", async () => {
+      const call = await tool({ sdk: ANDROID });
+      const result = await call({ framework: "android-native", appName: "Shop", urlScheme: "shop", entryFile: "app/src/main/java/com/acme/shop/ShopApp.kt", mainActivityFile: "app/src/main/java/com/acme/shop/MainActivity.kt", router: "androidx-navigation", usesOkHttp: true, appId: "com.acme.shop" });
+
+      expect(result.isError).toBe(false);
+      const { plan } = result;
+      expect(plan.sdk).toMatchObject({ version: "0.4.0", url: `${ORIGIN}/sdk/maven` });
+      expect(sqlite.prepare("SELECT platform, url_scheme FROM mobile_apps WHERE app_key = ?").get(plan.app.appKey)).toEqual({ platform: "android", url_scheme: "shop" });
+      expect(plan.steps.map((s) => s.title)).toEqual([
+        "Add Hallway Test's Maven repository",
+        "Add the SDK",
+        "Start the SDK",
+        "Let Hallway Test links open the app",
+        "Pass links that arrive while the app runs",
+        "Name screens from navigation",
+        "Record network requests",
+        "Check the setup",
+        "Run on a device or emulator",
+      ]);
+      expect(step(plan, "Add Hallway Test's Maven repository")!.file).toBe("settings.gradle.kts");
+      expect(code(step(plan, "Add Hallway Test's Maven repository"))).toBe(`maven { url = uri("${ORIGIN}/sdk/maven") }`);
+      const deps = code(step(plan, "Add the SDK"));
+      expect(deps).toContain('implementation("ai.hallwaytest:hallwaytest-android:0.4.0")');
+      expect(deps).toContain('implementation("ai.hallwaytest:hallwaytest-navigation:0.4.0")');
+      const start = code(step(plan, "Start the SDK"));
+      expect(start).toContain(`endpoint = "${ORIGIN}"`);
+      expect(start).toContain(`appKey = "${plan.app.appKey}"`);
+      // Testers install debug builds by default: release builds stay inert.
+      expect(start).not.toContain("releaseApplicationIds");
+      expect(code(step(plan, "Let Hallway Test links open the app"))).toContain('<data android:scheme="shop" android:host="hallwaytest" />');
+      expect(code(step(plan, "Pass links that arrive while the app runs"))).toContain("HallwayTest.handleIntent(intent)");
+      expect(code(step(plan, "Name screens from navigation"))).toContain("HallwayTest.trackNavigation(navController)");
+      expect(code(step(plan, "Record network requests"))).toContain("HallwayTest.okHttpInterceptor()");
+      expect(checks(plan, "Check the setup")).toContain("./gradlew :app:assembleDebug");
+      expect(result.text).toContain("```kotlin");
+      expect(result.text).toContain("```xml");
+      expect(result.text).not.toContain("@hallwaytest/react-native");
+      expect(result.text).not.toContain("```tsx");
+    });
+
+    test("Groovy without an Application class, tester builds with their own applicationId", async () => {
+      const call = await tool({ sdk: ANDROID });
+      const { plan } = await call({ framework: "android-native", appName: "Bank", gradleDsl: "groovy", androidModule: ":mobile", testerBuilds: true, testerAppId: "com.acme.bank.qa" });
+
+      expect(step(plan, "Add Hallway Test's Maven repository")!.file).toBe("settings.gradle");
+      expect(code(step(plan, "Add Hallway Test's Maven repository"))).toBe(`maven { url '${ORIGIN}/sdk/maven' }`);
+      expect(step(plan, "Add the SDK")!.file).toBe("mobile/build.gradle");
+      expect(code(step(plan, "Add the SDK"))).toBe("implementation 'ai.hallwaytest:hallwaytest-android:0.4.0'");
+      const app = step(plan, "Add an Application class that starts the SDK")!;
+      expect(app.ifMissing).toContain('releaseApplicationIds = listOf("com.acme.bank.qa")');
+      expect(step(plan, "Register the Application class")!.file).toBe("mobile/src/main/AndroidManifest.xml");
+      // No scheme, no navigation, no OkHttp: none of those steps.
+      expect(step(plan, "Let Hallway Test links open the app")).toBeUndefined();
+      expect(step(plan, "Name screens from navigation")).toBeUndefined();
+      expect(step(plan, "Record network requests")).toBeUndefined();
+      expect(checks(plan, "Check a tester build")).toContain("com.acme.bank.qa");
+      expect(checks(plan, "Check the setup")).toContain("./gradlew :mobile:assembleDebug");
+    });
+
+    test("tester builds keeping the store applicationId: the app's own ID is listed, with the store warning", async () => {
+      const call = await tool({ sdk: ANDROID });
+      const { plan } = await call({ framework: "android-native", appName: "Notes", testerBuilds: true, entryFile: "app/src/main/java/App.kt" });
+      expect(code(step(plan, "Start the SDK"))).toContain("releaseApplicationIds = listOf(BuildConfig.APPLICATION_ID)");
+      expect(checks(plan, "Check a tester build")).toContain("Play Store builds included");
+    });
+
+    test("fails without the Android SDK on the server or with iOS, and creates no key", async () => {
+      const missing = await (await tool({ sdk: ["sdk/hallwaytest-react-native-0.4.0.tgz"] }))({ framework: "android-native", appName: "Shop" });
+      expect(missing.isError).toBe(true);
+      expect(missing.text).toContain("Android SDK is not available");
+      const ios = await (await tool({ sdk: ANDROID }))({ framework: "android-native", appName: "Shop", platforms: ["ios"] });
+      expect(ios.isError).toBe(true);
+      expect(sqlite.prepare("SELECT COUNT(*) AS n FROM mobile_apps").get()).toEqual({ n: 0 });
+    });
+
+    test("offers the newest version that has a POM, and serves only Maven files", async () => {
+      const bucket = bucketWith([pom("0.4.0"), pom("0.10.0"), pom("0.9.1"), "sdk/maven/ai/hallwaytest/hallwaytest-android/0.11.0/hallwaytest-android-0.11.0.aar"]);
+      expect(await latestAndroidSdk(bucket)).toEqual({ file: "maven/ai/hallwaytest/hallwaytest-android/0.10.0/hallwaytest-android-0.10.0.pom", version: "0.10.0" });
+      expect(sdkFileOf("/sdk/maven/ai/hallwaytest/hallwaytest-android/0.4.0/hallwaytest-android-0.4.0.aar")).toEqual({ file: "maven/ai/hallwaytest/hallwaytest-android/0.4.0/hallwaytest-android-0.4.0.aar", contentType: "application/java-archive" });
+      expect(sdkFileOf("/sdk/maven/ai/hallwaytest/hallwaytest-navigation/0.4.0/hallwaytest-navigation-0.4.0-sources.jar.sha256")?.contentType).toBe("text/plain; charset=utf-8");
+      expect(sdkFileOf("/sdk/maven/ai/hallwaytest/hallwaytest-android/0.4.0/hallwaytest-android-0.4.0.pom")?.contentType).toBe("application/xml");
+      // Another version's name in the folder, other groups, metadata and traversal are not served.
+      expect(sdkFileOf("/sdk/maven/ai/hallwaytest/hallwaytest-android/0.4.0/hallwaytest-android-0.3.0.aar")).toBeNull();
+      expect(sdkFileOf("/sdk/maven/com/other/lib/1.0.0/lib-1.0.0.aar")).toBeNull();
+      expect(sdkFileOf("/sdk/maven/ai/hallwaytest/hallwaytest-android/maven-metadata.xml")).toBeNull();
+      expect(sdkFileOf("/sdk/maven/ai/hallwaytest/../../hallwaytest-react-native-0.4.0.tgz")).toBeNull();
+      expect(mavenFileOf("ai/hallwaytest/hallwaytest-android/0.4.0/hallwaytest-android-0.4.0.module")).toMatchObject({ artifact: "hallwaytest-android", version: "0.4.0", contentType: "application/json" });
     });
   });
 });

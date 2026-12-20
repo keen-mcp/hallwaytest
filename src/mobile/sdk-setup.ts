@@ -12,6 +12,9 @@
  * HallwayTestKit, as a CocoaPods pod from the podspec served next to the XCFramework zip (upload-sdk --ios). The
  * assistant edits the Podfile, Info.plist and Swift files; it never edits project.pbxproj, so anything that lives
  * there (a generated Info.plist's keys, a tester build configuration) is an ask_user step with the clicks in Xcode.
+ *
+ * framework "android-native" is a Kotlin (or Java) app without React Native: it gets ai.hallwaytest:hallwaytest-android
+ * (and hallwaytest-navigation) from the Maven repository this Worker serves at /sdk/maven (upload-sdk --android).
  */
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -22,11 +25,30 @@ export const SDK_PACKAGE = "@hallwaytest/react-native";
 export const IOS_SDK_POD = "HallwayTestKit";
 const SDK_FILE = /^sdk\/(hallwaytest-react-native-(\d+)\.(\d+)\.(\d+)\.tgz)$/;
 const IOS_SDK_FILE = /^sdk\/(HallwayTestKit-(\d+)\.(\d+)\.(\d+)\.podspec)$/;
+export const ANDROID_SDK_GROUP = "ai.hallwaytest";
+export const ANDROID_SDK_ARTIFACT = "hallwaytest-android";
+const ANDROID_SDK_FILE = /^sdk\/(maven\/ai\/hallwaytest\/hallwaytest-android\/\d+\.\d+\.\d+\/hallwaytest-android-(\d+)\.(\d+)\.(\d+)\.pom)$/;
 /** Where an SDK file lives in MOBILE_FILES; GET /sdk/<file> serves it. */
 export const sdkObjectKey = (file: string) => `sdk/${file}`;
 
+/**
+ * A file of the native Android SDK's Maven repository (upload-sdk --android puts it under sdk/maven/), by its path in
+ * the repository: ai/hallwaytest/<artifact>/<version>/<artifact>-<version>[-sources].<aar|jar|pom|module>[.<checksum>].
+ */
+export function mavenFileOf(repoPath: string): { artifact: string; version: string; contentType: string } | null {
+  const m = /^ai\/hallwaytest\/(hallwaytest-[a-z]+)\/(\d+\.\d+\.\d+)\/\1-\2(?:-sources)?\.(aar|jar|pom|module)(\.(?:md5|sha1|sha256|sha512))?$/.exec(repoPath);
+  if (!m) return null;
+  const contentType = m[4] ? "text/plain; charset=utf-8" : { aar: "application/java-archive", jar: "application/java-archive", pom: "application/xml", module: "application/json" }[m[3]]!;
+  return { artifact: m[1], version: m[2], contentType };
+}
+
 /** The SDK files GET /sdk/<file> serves, with their content type; null for any other path. */
 export function sdkFileOf(pathname: string): { file: string; contentType: string } | null {
+  if (pathname.startsWith("/sdk/maven/")) {
+    const repoPath = pathname.slice("/sdk/maven/".length);
+    const maven = mavenFileOf(repoPath);
+    return maven && { file: `maven/${repoPath}`, contentType: maven.contentType };
+  }
   const m = /^\/sdk\/(hallwaytest-[a-z-]+-\d+\.\d+\.\d+\.tgz|HallwayTestKit-\d+\.\d+\.\d+\.(?:xcframework\.zip|podspec))$/.exec(pathname);
   if (!m) return null;
   const file = m[1];
@@ -62,9 +84,11 @@ export const setupResultSchema = {
 
 export const SETUP_MOBILE_SDK_TOOL = {
   title: "Set Up Mobile SDK",
-  description: `Installs the Hallway Test SDK in the user's React Native, Expo or native iOS (Swift) app, so the user and their team can record sessions of the app themselves and Hallway Test's testers can record usability tests of it (screen video, voice, taps, screens, network, logs, crashes), for audits with the mobile_* tools. Use when the user asks to set up Hallway Test, to record or audit their own mobile app, or to test a mobile app and the project does not have the SDK yet (${SDK_PACKAGE} in package.json, or the ${IOS_SDK_POD} pod), when list_mobile_apps is empty, or when create_usability_task needs an appKey the user does not have.
+  description: `Installs the Hallway Test SDK in the user's React Native, Expo, native iOS (Swift) or native Android (Kotlin) app, so the user and their team can record sessions of the app themselves and Hallway Test's testers can record usability tests of it (screen video, voice, taps, screens, network, logs, crashes), for audits with the mobile_* tools. Use when the user asks to set up Hallway Test, to record or audit their own mobile app, or to test a mobile app and the project does not have the SDK yet (${SDK_PACKAGE} in package.json, the ${IOS_SDK_POD} pod, or ${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT} in Gradle), when list_mobile_apps is empty, or when create_usability_task needs an appKey the user does not have.
 
 A native iOS app (an .xcodeproj or .xcworkspace and no react-native in package.json) is framework ios-native. Before calling, find the app target's name (the .xcodeproj's name is usually the same), whether the app is SwiftUI (an @main struct conforming to App) or UIKit (an AppDelegate, with a SceneDelegate when it uses scenes), the target's Info.plist (or that it has none because Xcode generates it), the URL scheme (CFBundleURLTypes) and the bundle ID (PRODUCT_BUNDLE_IDENTIFIER), and pass them as iosTarget (and iosScheme when the scheme that builds the app has another name), iosDeploymentTarget, uiFramework, entryFile (the App struct's file or AppDelegate.swift), sceneDelegateFile, infoPlist, urlScheme and appId (testerAppId when a tester configuration already exists). The pod is added through CocoaPods (a Podfile is created when there is none). For ios-native leave out platforms (always iOS), router, packageManager, buildSystem and buildTargets: those are for React Native and Expo.
+
+A native Android app (Gradle with com.android.application and no react-native in package.json) is framework android-native. Before calling, find the app module (androidModule, usually app), whether its build files are Kotlin (.kts) or Groovy (gradleDsl), the Application subclass named by android:name in AndroidManifest.xml (entryFile; leave out when there is none), the launcher Activity's file (mainActivityFile), whether it depends on androidx.navigation (router androidx-navigation), whether it builds OkHttp clients (usesOkHttp), the applicationId of the release build (appId; testerAppId when a build type or flavor with its own applicationId already exists for testers), and the URL scheme of an existing intent filter (urlScheme). The SDK comes from Hallway Test's Maven repository. For android-native leave out platforms (always Android), packageManager, buildSystem and buildTargets.
 
 Before calling, read the project's package.json (an expo dependency means framework expo; expo-router or @react-navigation/native sets router; the lockfile sets packageManager), the Expo config (app.json or app.config.ts/js: scheme) and the root component file (for expo-router the root _layout.tsx, which may be under src/app), and pass it as entryFile.
 
@@ -74,9 +98,13 @@ For tester builds (TestFlight, Play testing tracks), also read how the project b
 
 Pass appKey to set up an existing app from list_mobile_apps, or appName to create a new app key. Without either, the account's only app is used. After the user records a test, call again with the same appKey: recordings.count shows whether the upload arrived.`,
   inputSchema: {
-    framework: z.enum(["expo", "react-native", "ios-native"]).describe("expo when package.json depends on expo, react-native for a bare React Native app, ios-native for a Swift or Objective-C iOS app without React Native."),
-    router: z.enum(["expo-router", "react-navigation", "none"]).optional().describe("The app's navigation library, so recordings name each screen. expo-router when package.json has expo-router, react-navigation for @react-navigation/native."),
-    entryFile: z.string().min(1).max(200).optional().describe("Path from the project root to the file that renders the app's root: the root _layout.tsx for expo-router (app/_layout.tsx or src/app/_layout.tsx), otherwise the root component (usually App.tsx). ios-native: the file with the @main App struct (SwiftUI) or AppDelegate.swift (UIKit)."),
+    framework: z.enum(["expo", "react-native", "ios-native", "android-native"]).describe("expo when package.json depends on expo, react-native for a bare React Native app, ios-native for a Swift or Objective-C iOS app without React Native, android-native for a Kotlin or Java Android app without React Native."),
+    router: z.enum(["expo-router", "react-navigation", "androidx-navigation", "none"]).optional().describe("The app's navigation library, so recordings name each screen. expo-router when package.json has expo-router, react-navigation for @react-navigation/native. android-native: androidx-navigation when the app module depends on androidx.navigation (navigation-compose or navigation-fragment)."),
+    entryFile: z.string().min(1).max(200).optional().describe("Path from the project root to the file that renders the app's root: the root _layout.tsx for expo-router (app/_layout.tsx or src/app/_layout.tsx), otherwise the root component (usually App.tsx). ios-native: the file with the @main App struct (SwiftUI) or AppDelegate.swift (UIKit). android-native: the app's Application subclass (android:name of <application> in AndroidManifest.xml); leave out when it has none."),
+    androidModule: z.string().regex(/^[A-Za-z0-9_:-]+$/).max(80).optional().describe("android-native: the Gradle module that builds the app (com.android.application), default app."),
+    mainActivityFile: z.string().min(1).max(200).optional().describe("android-native: the launcher Activity's file (the <activity> with the MAIN/LAUNCHER intent filter)."),
+    gradleDsl: z.enum(["kotlin", "groovy"]).optional().describe("android-native: kotlin when the build files are build.gradle.kts / settings.gradle.kts, groovy for build.gradle (default kotlin)."),
+    usesOkHttp: z.boolean().optional().describe("android-native: whether the app builds OkHttp clients (OkHttpClient.Builder, Retrofit, Coil). Network requests are recorded only through OkHttp."),
     iosTarget: z.string().min(1).max(100).optional().describe("ios-native: the app target's name in Xcode (usually the .xcodeproj's name). The Podfile's target block and the build check use it."),
     uiFramework: z.enum(["swiftui", "uikit"]).optional().describe("ios-native: swiftui when the app starts from an @main struct conforming to App, uikit when it starts from an AppDelegate (default swiftui)."),
     sceneDelegateFile: z.string().min(1).max(200).optional().describe("ios-native, UIKit: the SceneDelegate's file when the app uses scenes (UIApplicationSceneManifest in Info.plist)."),
@@ -91,15 +119,15 @@ Pass appKey to set up an existing app from list_mobile_apps, or appName to creat
     testerBuilds: z.boolean().optional().describe("Whether testers install a release build (TestFlight, Play internal testing), which needs the SDK linked into release. Default: true when platforms include ios, because Hallway Test's iOS testers always install from TestFlight; otherwise false. Pass false only when the user says every tester installs a debug build from the developer's machine."),
     buildSystem: z.enum(["eas", "fastlane", "ci-custom", "local"]).optional().describe("How release builds are made: eas (eas.json), fastlane (fastlane/Fastfile, also when CI runs a lane), ci-custom (buildspec*.yml, .github/workflows/*, bitrise.yml, codemagic.yaml without fastlane), local (by hand). Default eas for Expo, local for bare React Native."),
     buildTargets: z.array(z.string().min(1).max(80)).max(20).optional().describe("The EAS profiles, fastlane lanes or CI jobs that build releases, as named in the project (e.g. internal, production, apk_dev)."),
-    appId: z.string().min(1).max(155).optional().describe("Expo: the store build's ios.bundleIdentifier (or android.package), used to propose a tester app ID. ios-native: the app's bundle ID (PRODUCT_BUNDLE_IDENTIFIER of the Release configuration)."),
-    testerAppId: z.string().min(1).max(155).optional().describe("Expo: the bundle ID / application ID tester builds already use, when the app config picks a separate one for them. ios-native: the bundle ID of a build configuration that already exists for tester builds; only that bundle ID then records in release builds (without it, every release build of the app records, App Store builds included)."),
+    appId: z.string().min(1).max(155).optional().describe("Expo: the store build's ios.bundleIdentifier (or android.package), used to propose a tester app ID. ios-native: the app's bundle ID (PRODUCT_BUNDLE_IDENTIFIER of the Release configuration). android-native: applicationId of the release build."),
+    testerAppId: z.string().min(1).max(155).optional().describe("Expo: the bundle ID / application ID tester builds already use, when the app config picks a separate one for them. ios-native: the bundle ID of a build configuration that already exists for tester builds; only that bundle ID then records in release builds (without it, every release build of the app records, App Store builds included). android-native: the applicationId tester builds already use (a build type or flavor with its own applicationId or applicationIdSuffix)."),
     sameAppId: z.boolean().optional().describe("Expo: true when the user decided tester builds keep the store app ID. The SDK is then switched on with HALLWAYTEST_IN_RELEASE=1 instead of release.bundleIds. Pass it only after the user said so. Not used for ios-native, where release builds record by default."),
   },
   outputSchema: setupResultSchema,
 } as const;
 
-type Framework = "expo" | "react-native" | "ios-native";
-type Router = "expo-router" | "react-navigation" | "none";
+type Framework = "expo" | "react-native" | "ios-native" | "android-native";
+type Router = "expo-router" | "react-navigation" | "androidx-navigation" | "none";
 
 export type SetupArgs = {
   framework: Framework;
@@ -122,6 +150,10 @@ export type SetupArgs = {
   uiFramework?: "swiftui" | "uikit";
   sceneDelegateFile?: string;
   infoPlist?: string;
+  androidModule?: string;
+  mainActivityFile?: string;
+  gradleDsl?: "kotlin" | "groovy";
+  usesOkHttp?: boolean;
 };
 
 type BuildSystem = "eas" | "fastlane" | "ci-custom" | "local";
@@ -144,6 +176,11 @@ export async function latestSdk(bucket: Pick<R2Bucket, "list">): Promise<{ file:
 /** The newest native iOS SDK podspec in the bucket, or null when none has been uploaded. */
 export async function latestIosSdk(bucket: Pick<R2Bucket, "list">): Promise<{ file: string; version: string } | null> {
   return newest(bucket, "sdk/HallwayTestKit-", IOS_SDK_FILE);
+}
+
+/** The newest native Android SDK version in the bucket (by its hallwaytest-android POM), or null when none has been uploaded. */
+export async function latestAndroidSdk(bucket: Pick<R2Bucket, "list">): Promise<{ file: string; version: string } | null> {
+  return newest(bucket, "sdk/maven/ai/hallwaytest/hallwaytest-android/", ANDROID_SDK_FILE);
 }
 
 async function newest(bucket: Pick<R2Bucket, "list">, prefix: string, pattern: RegExp): Promise<{ file: string; version: string } | null> {
@@ -172,14 +209,16 @@ async function newest(bucket: Pick<R2Bucket, "list">, prefix: string, pattern: R
  */
 export async function setupMobileSdk(env: SetupEnv, ownerKey: string, origin: string, args: SetupArgs, canCreate: boolean): Promise<CallToolResult> {
   const native = args.framework === "ios-native";
+  const androidNative = args.framework === "android-native";
   if (native && args.platforms?.some((p) => p !== "ios")) return failure("framework ios-native is an iOS app: pass platforms [\"ios\"] or leave platforms out. An Android app needs its own setup.");
+  if (androidNative && args.platforms?.some((p) => p !== "android")) return failure("framework android-native is an Android app: pass platforms [\"android\"] or leave platforms out. An iOS app needs its own setup.");
   // Before touching the app key: without a package to install there is nothing to set up.
-  const latest = native ? latestIosSdk : latestSdk;
+  const latest = native ? latestIosSdk : androidNative ? latestAndroidSdk : latestSdk;
   const sdk = env.MOBILE_FILES ? await latest(env.MOBILE_FILES).catch(() => null) : null;
-  if (!sdk) return failure(`The Hallway Test ${native ? "iOS SDK" : "SDK package"} is not available on this server yet, so it cannot be installed. Nothing was changed. Tell the user to contact Hallway Test support; do not install the SDK from another source.`);
+  if (!sdk) return failure(`The Hallway Test ${native ? "iOS SDK" : androidNative ? "Android SDK" : "SDK package"} is not available on this server yet, so it cannot be installed. Nothing was changed. Tell the user to contact Hallway Test support; do not install the SDK from another source.`);
 
   const apps = createMobileAppStore(env.DB);
-  const platforms = native ? (["ios"] as MobilePlatform[]) : args.platforms?.length ? [...new Set(args.platforms)] : (["ios", "android"] as MobilePlatform[]);
+  const platforms = native ? (["ios"] as MobilePlatform[]) : androidNative ? (["android"] as MobilePlatform[]) : args.platforms?.length ? [...new Set(args.platforms)] : (["ios", "android"] as MobilePlatform[]);
 
   let app: MobileApp | null;
   let created = false;
@@ -228,6 +267,28 @@ export async function setupMobileSdk(env: SetupEnv, ownerKey: string, origin: st
       ],
     };
     return { content: [{ type: "text", text: renderPlan(plan, "swift") }], structuredContent: plan };
+  }
+
+  if (androidNative) {
+    const mavenUrl = `${origin}/sdk/maven`;
+    const plan = {
+      app: { appKey: app.appKey, name: app.name, created, urlScheme: app.urlScheme },
+      endpoint: origin,
+      sdk: { package: `${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT}`, version: sdk.version, url: mavenUrl },
+      recordings: { count: app.sessionCount, lastAt: app.lastSessionAt, page: `${origin}/app?view=apps` },
+      instructions: "Apply the steps in order in the user's project now: run steps are commands for the project root (the folder with settings.gradle(.kts) and gradlew), edit steps change one file (create it from ifMissing, or apply changes and keep what keep names), check verifies the result without a device. Ask the user before each ask_user step. Without access to the user's files, give the user these steps as instructions.",
+      requirements: [
+        "minSdk 24 or higher, compileSdk 36, Android Gradle Plugin 8 and Kotlin 2.1 or newer (Java apps work too).",
+        "Screen video and microphone record on a device or an emulator; the tester confirms screen sharing at every start.",
+      ],
+      steps: androidNativeSteps({ ...args, origin, appKey: app.appKey, urlScheme: app.urlScheme ?? undefined, mavenUrl, sdkVersion: sdk.version }),
+      afterFirstRecording: [
+        "On the device: tap ● Rec, allow screen sharing (and the microphone), use the app, then tap ■.",
+        `Call setup_mobile_sdk again with appKey ${app.appKey}: recordings.count goes up once the upload finishes. The recording opens at ${origin}/sessions/<id>.`,
+        "No ● Rec button means HallwayTest.configure did not run (the Application class is not registered in the manifest), or it is a release build whose applicationId is not in releaseApplicationIds (logcat tag HallwayTest says which).",
+      ],
+    };
+    return { content: [{ type: "text", text: renderPlan(plan, "kotlin") }], structuredContent: plan };
   }
 
   const tarballUrl = `${origin}/sdk/${sdk.file}`;
@@ -700,6 +761,158 @@ export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: stri
   return steps;
 }
 
+/** The plan for a native Android app (Kotlin or Java, Compose or Views): Maven repository, configure, links, screens. */
+export function androidNativeSteps(input: SetupArgs & { origin: string; appKey: string; urlScheme?: string; mavenUrl: string; sdkVersion: string }): SetupStep[] {
+  const { origin, appKey, mavenUrl, sdkVersion } = input;
+  const kts = (input.gradleDsl ?? "kotlin") === "kotlin";
+  const module = (input.androidModule ?? "app").replace(/^:/, "");
+  const modulePath = module.replace(/:/g, "/");
+  const buildFile = `${modulePath}/build.gradle${kts ? ".kts" : ""}`;
+  const manifest = `${modulePath}/src/main/AndroidManifest.xml`;
+  const scheme = input.urlScheme;
+  const navigation = input.router === "androidx-navigation";
+  const testerBuilds = input.testerBuilds ?? false;
+  const testerId = input.testerAppId;
+  const dep = (artifact: string) => (kts ? `implementation("${ANDROID_SDK_GROUP}:${artifact}:${sdkVersion}")` : `implementation '${ANDROID_SDK_GROUP}:${artifact}:${sdkVersion}'`);
+  const repo = kts ? `maven { url = uri("${mavenUrl}") }` : `maven { url '${mavenUrl}' }`;
+  const steps: SetupStep[] = [];
+
+  steps.push({
+    action: "edit",
+    title: "Add Hallway Test's Maven repository",
+    file: `settings.gradle${kts ? ".kts" : ""}`,
+    changes: [{ where: "dependencyResolutionManagement { repositories { … } }, after google() and mavenCentral()", code: repo }],
+    keep: "The other repositories and their order.",
+    note: `The SDK comes from Hallway Test's server, not from Maven Central. Older projects that declare repositories in the root build.gradle (allprojects { repositories { … } }) get the line there instead. With repositoriesMode FAIL_ON_PROJECT_REPOS the line must go into settings.`,
+  });
+  steps.push({
+    action: "edit",
+    title: "Add the SDK",
+    file: buildFile,
+    changes: [
+      { where: "the dependencies { … } block", code: dep(ANDROID_SDK_ARTIFACT) },
+      ...(navigation ? [{ where: "the same block: screen names from androidx.navigation", code: dep("hallwaytest-navigation") }] : []),
+    ],
+    keep: "Every other dependency. Do not add a version catalog entry unless the project already puts every dependency in gradle/libs.versions.toml; then add hallwaytest there and reference it.",
+    note: `The SDK adds RECORD_AUDIO, FOREGROUND_SERVICE_MEDIA_PROJECTION and POST_NOTIFICATIONS to the merged manifest. In a release build it stays inert (no hooks, no files) unless the applicationId is in releaseApplicationIds.`,
+  });
+
+  const releaseIds = !testerBuilds ? "" : testerId
+    ? `,\n  releaseApplicationIds = listOf("${testerId}"),`
+    : `,\n  // Records in release builds too. Remove this line before a Play Store release.\n  releaseApplicationIds = listOf(BuildConfig.APPLICATION_ID),`;
+  const configure = `HallwayTest.configure(this, HallwayTestConfig(\n  endpoint = "${origin}",\n  appKey = "${appKey}"${releaseIds || ","}\n))`;
+  const imports = "import ai.hallwaytest.android.HallwayTest\nimport ai.hallwaytest.android.HallwayTestConfig";
+  if (input.entryFile) {
+    steps.push({
+      action: "edit",
+      title: "Start the SDK",
+      file: input.entryFile,
+      changes: [
+        { where: "imports", code: imports },
+        { where: "onCreate(), right after super.onCreate()", code: configure },
+      ],
+      keep: "Everything else onCreate does. In a Java Application class write the same call in Java: HallwayTest.configure(this, new HallwayTestConfig(\"…\", \"…\")) works with the defaults.",
+      note: "The floating ● Rec button then appears on every Activity by itself (Compose and Views).",
+    });
+  } else {
+    const appFile = `${modulePath}/src/main/java/<package path>/HallwayTestApp.kt`;
+    steps.push({
+      action: "edit",
+      title: "Add an Application class that starts the SDK",
+      file: appFile,
+      ifMissing: `package <the app's package>\n\nimport android.app.Application\n${imports}\n\nclass HallwayTestApp : Application() {\n  override fun onCreate() {\n    super.onCreate()\n    ${configure.replace(/\n/g, "\n    ")}\n  }\n}\n`,
+      note: "Use the app's namespace (namespace in the module's build file) as the package, and put the file in the folder that matches it (src/main/kotlin or src/main/java, whichever the module uses).",
+    });
+    steps.push({
+      action: "edit",
+      title: "Register the Application class",
+      file: manifest,
+      changes: [{ where: "the <application> element's attributes", code: 'android:name=".HallwayTestApp"' }],
+      keep: "Every other attribute and element.",
+    });
+  }
+
+  if (scheme) {
+    steps.push({
+      action: "edit",
+      title: "Let Hallway Test links open the app",
+      file: manifest,
+      changes: [{
+        where: "inside the launcher <activity> (the one with MAIN / LAUNCHER), as its own <intent-filter>; it must have android:exported=\"true\" (launcher activities do)",
+        code: `<intent-filter>\n  <action android:name="android.intent.action.VIEW" />\n  <category android:name="android.intent.category.DEFAULT" />\n  <category android:name="android.intent.category.BROWSABLE" />\n  <data android:scheme="${scheme}" android:host="hallwaytest" />\n</intent-filter>`,
+      }],
+      keep: "The existing intent filters, including one that already uses the scheme for other hosts.",
+      note: `Testers start a session for a task with ${scheme}://hallwaytest/start?taskId=…. The SDK reads the link that launched the Activity by itself.`,
+    });
+    steps.push({
+      action: "edit",
+      title: "Pass links that arrive while the app runs",
+      file: input.mainActivityFile ?? "the launcher Activity",
+      changes: [
+        { where: "imports", code: "import ai.hallwaytest.android.HallwayTest" },
+        { where: "onNewIntent(intent: Intent): add the override if missing; if it exists, put this first, after super.onNewIntent(intent)", code: "if (HallwayTest.handleIntent(intent)) return" },
+      ],
+      keep: "The app's own link handling (handleIntent returns true only for hallwaytest links).",
+    });
+  }
+
+  if (navigation) {
+    steps.push({
+      action: "edit",
+      title: "Name screens from navigation",
+      file: "where the app creates its NavController (rememberNavController() in Compose, or findNavController() in the host Activity or Fragment)",
+      changes: [
+        { where: "imports", code: "import ai.hallwaytest.android.HallwayTest\nimport ai.hallwaytest.android.navigation.trackNavigation" },
+        { where: "Compose: right after val navController = rememberNavController()", code: "LaunchedEffect(navController) { HallwayTest.trackNavigation(navController) }" },
+        { where: "Fragments: once the NavController exists (onCreate of the host Activity, after setContentView)", code: "HallwayTest.trackNavigation(navController)" },
+      ],
+      note: "Each destination is recorded as a screen with its route and arguments. Without navigation, Activities are named by class; screens inside one Activity can be named with HallwayTest.trackScreen(\"Checkout\").",
+    });
+  }
+
+  if (input.usesOkHttp) {
+    steps.push({
+      action: "edit",
+      title: "Record network requests",
+      file: "every place that builds an OkHttpClient (often a DI module or the Retrofit setup)",
+      changes: [{ where: "the OkHttpClient.Builder chain, before .build()", code: ".addInterceptor(HallwayTest.okHttpInterceptor())" }],
+      keep: "The other interceptors. Add this one last so it sees the final request.",
+      note: "Requests are recorded with redacted secrets (authorization and cookie headers). Clients other than OkHttp are not recorded.",
+    });
+  }
+
+  steps.push({
+    action: "check",
+    title: "Check the setup",
+    checks: [
+      `./gradlew :${module}:assembleDebug succeeds (gradlew.bat on Windows).`,
+      `./gradlew :${module}:dependencies --configuration debugRuntimeClasspath lists ${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT}:${sdkVersion}.`,
+      `HallwayTest.configure runs in Application.onCreate with endpoint "${origin}" and appKey "${appKey}", and that Application class is the manifest's android:name.`,
+      scheme ? `The launcher Activity has the ${scheme}://hallwaytest intent filter and calls HallwayTest.handleIntent in onNewIntent.` : "",
+    ].filter(Boolean),
+  });
+  steps.push({
+    action: "ask_user",
+    title: "Run on a device or emulator",
+    run: `./gradlew :${module}:installDebug`,
+    note: "Ask the user before installing. A debug build runs the SDK; the ● Rec button appears over the app.",
+  });
+  if (testerBuilds) {
+    steps.push({
+      action: "check",
+      title: "Check a tester build",
+      onlyIf: "the user builds release APKs or bundles for testers",
+      checks: [
+        testerId
+          ? `The tester build's applicationId is ${testerId}; the Play Store build keeps another one, so the SDK stays inert there.`
+          : "releaseApplicationIds lists the app's own applicationId, so every release build records, Play Store builds included. Tell the user: before a store release remove that line, or give tester builds their own applicationIdSuffix and call setup_mobile_sdk again with it as testerAppId.",
+        "If the build is minified, nothing needs adding: the SDK ships its own R8 rules.",
+      ],
+    });
+  }
+  return steps;
+}
+
 type Tester = {
   buildSystem: BuildSystem;
   guessed: boolean;
@@ -857,7 +1070,7 @@ function builtAppCheck(t: Tester): SetupStep {
 /** The plan as text: what clients that only read content get, and what a human can follow. */
 function renderPlan(plan: { app: { appKey: string; name: string; created: boolean }; endpoint: string; sdk: { version: string; url: string }; recordings: { count: number }; instructions: string; requirements: string[]; steps: SetupStep[]; afterFirstRecording: string[] }, codeLang = "tsx"): string {
   const fence = (code: string, lang: string) => `\`\`\`${lang}\n${code}\n\`\`\``;
-  const lang = (file = "") => (/\.json\b/.test(file) ? "json" : /\.plist\b/.test(file) ? "xml" : /Fastfile|Podfile/.test(file) ? "ruby" : /\.swift\b/.test(file) ? "swift" : /\.ya?ml\b/.test(file) ? "yaml" : codeLang);
+  const lang = (file = "") => (/\.json\b/.test(file) ? "json" : /\.(plist|xml)\b/.test(file) ? "xml" : /\.kts\b|\.kt\b/.test(file) ? "kotlin" : /\.gradle\b/.test(file) ? "groovy" : /Fastfile|Podfile/.test(file) ? "ruby" : /\.swift\b/.test(file) ? "swift" : /\.ya?ml\b/.test(file) ? "yaml" : codeLang);
   const label = { run: "run", edit: "edit", check: "check", ask_user: "ask the user first" };
   const lines = [
     `# Hallway Test SDK ${plan.sdk.version} for ${plan.app.name}`,
