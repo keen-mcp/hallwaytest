@@ -532,6 +532,9 @@ describe("setup_mobile_sdk", () => {
       const install = step(plan, "Install the package")!.note!;
       expect(install).toContain("The SDK also runs in release builds");
       expect(install).toContain('platforms.android.buildTypes ["debug"]');
+      const rebuild = step(plan, "Rebuild the native app")!.note!;
+      expect(rebuild).not.toContain("debug builds only");
+      expect(rebuild).toContain("Release builds (TestFlight, Play testing tracks, the store build) include the SDK too");
     });
 
     test("ios-native: configure without releaseBundleIds, no TestFlight steps", async () => {
@@ -540,6 +543,8 @@ describe("setup_mobile_sdk", () => {
       expect(plan.steps.filter((s) => TESTER_TITLES.test(s.title))).toEqual([]);
       expect(code(step(plan, "Start the SDK"))).not.toContain("releaseBundleIds");
       expect(step(plan, "Start the SDK")!.note).toContain("enabled: false");
+      expect(step(plan, "Start the SDK")!.note).toContain("a TestFlight or Ad Hoc build records");
+      expect(text).not.toContain("Play testing track");
       expect(text).not.toContain("not in releaseBundleIds");
     });
 
@@ -549,6 +554,7 @@ describe("setup_mobile_sdk", () => {
       expect(plan.steps.filter((s) => TESTER_TITLES.test(s.title))).toEqual([]);
       expect(code(step(plan, "Start the SDK"))).not.toContain("releaseApplicationIds");
       expect(step(plan, "Add the SDK")!.note).toContain("enabled = false");
+      expect(text).not.toContain("TestFlight");
       expect(text).not.toContain("releaseApplicationIds");
     });
   });

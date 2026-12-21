@@ -96,7 +96,7 @@ export const setupResultSchema = {
 
 export const SETUP_MOBILE_SDK_TOOL = {
   title: "Set Up Mobile SDK",
-  description: `Installs the Hallway Test SDK in the user's React Native, Expo, native iOS (Swift) or native Android (Kotlin) app, so the user and their team can record sessions of the app themselves and Hallway Test's testers can record usability tests of it (screen video, voice, taps, screens, network, logs, crashes), for audits with the mobile_* tools. Use when the user asks to set up Hallway Test, to record or audit their own mobile app, or to test a mobile app and the project does not have the SDK yet (${SDK_PACKAGE} in package.json, the ${IOS_SDK_POD} pod, or ${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT} in Gradle), when list_mobile_apps is empty, or when create_usability_task needs an appKey the user does not have.
+  description: `Installs the Hallway Test SDK in the user's React Native, Expo, native iOS (Swift) or native Android (Kotlin) app, so the user and their team can record sessions of the app themselves and Hallway Test's testers can record usability tests of it (screen video, voice, taps, screens, network, logs, crashes), for audits with the mobile_* tools. Use when the user asks to set up Hallway Test, to record or audit their own mobile app, or to test a mobile app and the project does not have the SDK yet (${SDK_PACKAGE} in package.json, the ${IOS_SDK_POD} pod or Swift package, or ${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT} in Gradle), when list_mobile_apps is empty, or when create_usability_task needs an appKey the user does not have.
 
 A native iOS app (an .xcodeproj or .xcworkspace and no react-native in package.json) is framework ios-native. Before calling, find the app target's name (the .xcodeproj's name is usually the same), whether the app is SwiftUI (an @main struct conforming to App) or UIKit (an AppDelegate, with a SceneDelegate when it uses scenes), the target's Info.plist (or that it has none because Xcode generates it), the URL scheme (CFBundleURLTypes) and the bundle ID (PRODUCT_BUNDLE_IDENTIFIER), and pass them as iosTarget (and iosScheme when the scheme that builds the app has another name), iosDeploymentTarget, uiFramework, entryFile (the App struct's file or AppDelegate.swift), sceneDelegateFile, infoPlist, urlScheme and appId (testerAppId when a tester configuration already exists). The SDK is added as a Swift package (Xcode's Add Package Dependencies; no Podfile, no workspace); pass iosInstall cocoapods instead only when the project already has a Podfile and the user wants the SDK there. For ios-native leave out platforms (always iOS), router, packageManager, buildSystem and buildTargets: those are for React Native and Expo.
 
@@ -133,8 +133,8 @@ Pass appKey to set up an existing app from list_mobile_apps, or appName to creat
     buildSystem: z.enum(["eas", "fastlane", "ci-custom", "local"]).optional().describe("How release builds are made: eas (eas.json), fastlane (fastlane/Fastfile, also when CI runs a lane), ci-custom (buildspec*.yml, .github/workflows/*, bitrise.yml, codemagic.yaml without fastlane), local (by hand). Default eas for Expo, local for bare React Native."),
     buildTargets: z.array(z.string().min(1).max(80)).max(20).optional().describe("The EAS profiles, fastlane lanes or CI jobs that build releases, as named in the project (e.g. internal, production, apk_dev)."),
     appId: z.string().min(1).max(155).optional().describe("Expo: the store build's ios.bundleIdentifier (or android.package), used to propose a tester app ID. ios-native: the app's bundle ID (PRODUCT_BUNDLE_IDENTIFIER of the Release configuration). android-native: applicationId of the release build."),
-    testerAppId: z.string().min(1).max(155).optional().describe("Expo: the bundle ID / application ID tester builds already use, when the app config picks a separate one for them. ios-native: the bundle ID of a build configuration that already exists for tester builds; only that bundle ID then records in release builds (without it, every release build of the app records, App Store builds included). android-native: the applicationId tester builds already use (a build type or flavor with its own applicationId or applicationIdSuffix)."),
-    sameAppId: z.boolean().optional().describe("Expo: true when the user decided tester builds keep the store app ID. The SDK is then switched on with HALLWAYTEST_IN_RELEASE=1 instead of release.bundleIds. Pass it only after the user said so. Not used for ios-native, where release builds record by default."),
+    testerAppId: z.string().min(1).max(155).optional().describe("Only for SDKs older than 0.5.0 (from 0.5.0 every release build records and this is ignored). Expo: the bundle ID / application ID tester builds already use, when the app config picks a separate one for them. ios-native: the bundle ID of a build configuration that already exists for tester builds. android-native: the applicationId tester builds already use (a build type or flavor with its own applicationId or applicationIdSuffix)."),
+    sameAppId: z.boolean().optional().describe("Only for SDKs older than 0.5.0, ignored from 0.5.0. Expo: true when the user decided tester builds keep the store app ID. The SDK is then switched on with HALLWAYTEST_IN_RELEASE=1 instead of release.bundleIds. Pass it only after the user said so. Not used for ios-native."),
   },
   outputSchema: setupResultSchema,
 } as const;
@@ -184,9 +184,10 @@ const atLeast = (version: string, minimum: number[]) => {
 export const releaseByDefault = (sdkVersion: string) => atLeast(sdkVersion, RELEASE_BY_DEFAULT);
 
 /** What a plan for SDK 0.5.0+ tells the user about release builds, with the way to keep the store build without it. */
-function releaseNote(optOut: string): string {
-  return `The SDK also runs in release builds: a TestFlight, Play testing track or APK build records with no extra setup, so testers can install any of them. Every user of a build with the SDK sees the ● Rec button (recording still needs the user to start it and confirm the system's screen-capture dialog). Tell the user once; if the store build must not record, ${optOut}`;
+function releaseNote(builds: string, optOut: string): string {
+  return `The SDK also runs in release builds: ${builds} records with no extra setup, so testers can install any of them. Every user of a build with the SDK sees the ● Rec button (recording still needs the user to start it and confirm the system's screen-capture dialog). Tell the user once; if the store build must not record, ${optOut}`;
 }
+const RN_RELEASE_BUILDS = "a TestFlight, Play testing track or release APK build";
 const RN_OPT_OUT = `add an entry for "${SDK_PACKAGE}" to the app's react-native.config.js with platforms.android.buildTypes ["debug"] and platforms.ios.configurations ["Debug"] for that build (it then has none of the SDK's code), or pass enabled: false to configure() in it.`;
 const IOS_OPT_OUT = "pass enabled: false to HallwayTest.configure in that build, for example behind a compile flag of its configuration.";
 const ANDROID_OPT_OUT = "pass enabled = false to HallwayTestConfig in that build, for example from a BuildConfig field of the store flavor.";
@@ -391,7 +392,7 @@ export function setupSteps(input: SetupArgs & { platforms: MobilePlatform[]; ori
     title: "Install the package",
     // name@url works the same in npm, yarn (classic and berry), pnpm and bun.
     run: `${add} ${SDK_PACKAGE}@${input.tarballUrl}`,
-    note: `The SDK is installed from Hallway Test's server, not from the npm registry. The URL goes into package.json and the lockfile, so CI and other machines install the same version.${inRelease ? ` ${releaseNote(RN_OPT_OUT)}` : ""}`,
+    note: `The SDK is installed from Hallway Test's server, not from the npm registry. The URL goes into package.json and the lockfile, so CI and other machines install the same version.${inRelease ? ` ${releaseNote(RN_RELEASE_BUILDS, RN_OPT_OUT)}` : ""}`,
   });
 
   // A lockfile written by a newer package manager than the CI's can fail its frozen install (a customer's local
@@ -592,7 +593,9 @@ export function redirectSystemPath({ path }: { path: string; initial: boolean })
       "Ask the user before running this: it compiles the native app, takes several minutes and needs a connected device. A JS reload is not enough, because the SDK is a native module.",
       expo ? "Expo Go cannot run it; this makes a development build (with EAS: eas build --profile development)." : "",
       ios ? "iOS needs a Mac with Xcode; video records on a real iPhone only." : "",
-      "By default the SDK is linked into debug builds only, so the store build stays free of it.",
+      inRelease
+        ? "Release builds (TestFlight, Play testing tracks, the store build) include the SDK too, unless the app opts out as the install step says."
+        : "By default the SDK is linked into debug builds only, so the store build stays free of it.",
     ].filter(Boolean).join(" "),
   });
 
@@ -702,7 +705,7 @@ export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: stri
   const releaseIds = !testerBuilds ? "" : testerId
     ? `,\n  releaseBundleIds: ["${testerId}"]`
     : `,\n  // Records in release builds (TestFlight) too. Remove this line before an App Store release.\n  releaseBundleIds: [Bundle.main.bundleIdentifier ?? ""]`;
-  const iosReleaseNote = inRelease ? ` ${releaseNote(IOS_OPT_OUT)}` : !testerBuilds ? "" : testerId
+  const iosReleaseNote = inRelease ? ` ${releaseNote("a TestFlight or Ad Hoc build", IOS_OPT_OUT)}` : !testerBuilds ? "" : testerId
     ? ` Release builds record only with the bundle ID ${testerId}; the App Store build stays inert.`
     : ` releaseBundleIds lists the app's own bundle ID, so release builds (TestFlight) record too. ${storeWarning}`;
   const configure = `HallwayTest.configure(.init(\n  endpoint: URL(string: "${origin}")!,\n  appKey: "${appKey}"${releaseIds}))`;
@@ -856,7 +859,7 @@ export function androidNativeSteps(input: SetupArgs & { origin: string; appKey: 
       ...(navigation ? [{ where: "the same block: screen names from androidx.navigation", code: dep("hallwaytest-navigation") }] : []),
     ],
     keep: "Every other dependency. Do not add a version catalog entry unless the project already puts every dependency in gradle/libs.versions.toml; then add hallwaytest there and reference it.",
-    note: `The SDK adds RECORD_AUDIO, FOREGROUND_SERVICE_MEDIA_PROJECTION and POST_NOTIFICATIONS to the merged manifest. ${inRelease ? releaseNote(ANDROID_OPT_OUT) : "In a release build it stays inert (no hooks, no files) unless the applicationId is in releaseApplicationIds."}`,
+    note: `The SDK adds RECORD_AUDIO, FOREGROUND_SERVICE_MEDIA_PROJECTION and POST_NOTIFICATIONS to the merged manifest. ${inRelease ? releaseNote("a Play testing track or a release APK", ANDROID_OPT_OUT) : "In a release build it stays inert (no hooks, no files) unless the applicationId is in releaseApplicationIds."}`,
   });
 
   const releaseIds = !testerBuilds ? "" : testerId
