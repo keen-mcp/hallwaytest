@@ -9,9 +9,12 @@
  * reports whether a recording has arrived, which is how the assistant confirms the setup.
  *
  * framework "ios-native" is a Swift (or Objective-C) app without React Native: it gets the native iOS SDK,
- * HallwayTestKit, as a CocoaPods pod from the podspec served next to the XCFramework zip (upload-sdk --ios). The
- * assistant edits the Podfile, Info.plist and Swift files; it never edits project.pbxproj, so anything that lives
- * there (a generated Info.plist's keys, a tester build configuration) is an ask_user step with the clicks in Xcode.
+ * HallwayTestKit, the XCFramework zip this Worker serves (upload-sdk --ios). By default it comes as a Swift package
+ * from the public repository IOS_SPM_REPO, whose tag per uploaded version (scripts/publish-spm.mts) holds a
+ * Package.swift with a binaryTarget on that zip; iosInstall cocoapods uses the podspec served next to the zip instead.
+ * The assistant edits Info.plist and Swift files (and the Podfile); it never edits project.pbxproj, so anything that
+ * lives there (adding the package, a generated Info.plist's keys, a tester build configuration) is an ask_user step
+ * with the clicks in Xcode.
  *
  * framework "android-native" is a Kotlin (or Java) app without React Native: it gets ai.hallwaytest:hallwaytest-android
  * (and hallwaytest-navigation) from the Maven repository this Worker serves at /sdk/maven (upload-sdk --android).
@@ -23,6 +26,15 @@ import type { D1DatabaseLike } from "../mcp/task-store";
 
 export const SDK_PACKAGE = "@hallwaytest/react-native";
 export const IOS_SDK_POD = "HallwayTestKit";
+/** The public git repository Xcode resolves the Swift package from (SwiftPM fetches packages only from git). */
+export const IOS_SPM_REPO = "https://github.com/keen-mcp/hallwaytest-ios";
+const PRODUCTION_ORIGIN = "https://mcp.hallwaytest.ai";
+/**
+ * The Swift package's tag for an SDK version served at this origin: production tags the version itself; any other
+ * origin (stage) a prerelease of it, whose Package.swift points at that origin's zip. Prerelease tags are never picked
+ * by a version range, so customers on production never get a stage build.
+ */
+export const spmTag = (version: string, origin: string) => (origin === PRODUCTION_ORIGIN ? version : `${version}-stage`);
 const SDK_FILE = /^sdk\/(hallwaytest-react-native-(\d+)\.(\d+)\.(\d+)\.tgz)$/;
 const IOS_SDK_FILE = /^sdk\/(HallwayTestKit-(\d+)\.(\d+)\.(\d+)\.podspec)$/;
 export const ANDROID_SDK_GROUP = "ai.hallwaytest";
@@ -86,13 +98,13 @@ export const SETUP_MOBILE_SDK_TOOL = {
   title: "Set Up Mobile SDK",
   description: `Installs the Hallway Test SDK in the user's React Native, Expo, native iOS (Swift) or native Android (Kotlin) app, so the user and their team can record sessions of the app themselves and Hallway Test's testers can record usability tests of it (screen video, voice, taps, screens, network, logs, crashes), for audits with the mobile_* tools. Use when the user asks to set up Hallway Test, to record or audit their own mobile app, or to test a mobile app and the project does not have the SDK yet (${SDK_PACKAGE} in package.json, the ${IOS_SDK_POD} pod, or ${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT} in Gradle), when list_mobile_apps is empty, or when create_usability_task needs an appKey the user does not have.
 
-A native iOS app (an .xcodeproj or .xcworkspace and no react-native in package.json) is framework ios-native. Before calling, find the app target's name (the .xcodeproj's name is usually the same), whether the app is SwiftUI (an @main struct conforming to App) or UIKit (an AppDelegate, with a SceneDelegate when it uses scenes), the target's Info.plist (or that it has none because Xcode generates it), the URL scheme (CFBundleURLTypes) and the bundle ID (PRODUCT_BUNDLE_IDENTIFIER), and pass them as iosTarget (and iosScheme when the scheme that builds the app has another name), iosDeploymentTarget, uiFramework, entryFile (the App struct's file or AppDelegate.swift), sceneDelegateFile, infoPlist, urlScheme and appId (testerAppId when a tester configuration already exists). The pod is added through CocoaPods (a Podfile is created when there is none). For ios-native leave out platforms (always iOS), router, packageManager, buildSystem and buildTargets: those are for React Native and Expo.
+A native iOS app (an .xcodeproj or .xcworkspace and no react-native in package.json) is framework ios-native. Before calling, find the app target's name (the .xcodeproj's name is usually the same), whether the app is SwiftUI (an @main struct conforming to App) or UIKit (an AppDelegate, with a SceneDelegate when it uses scenes), the target's Info.plist (or that it has none because Xcode generates it), the URL scheme (CFBundleURLTypes) and the bundle ID (PRODUCT_BUNDLE_IDENTIFIER), and pass them as iosTarget (and iosScheme when the scheme that builds the app has another name), iosDeploymentTarget, uiFramework, entryFile (the App struct's file or AppDelegate.swift), sceneDelegateFile, infoPlist, urlScheme and appId (testerAppId when a tester configuration already exists). The SDK is added as a Swift package (Xcode's Add Package Dependencies; no Podfile, no workspace); pass iosInstall cocoapods instead only when the project already has a Podfile and the user wants the SDK there. For ios-native leave out platforms (always iOS), router, packageManager, buildSystem and buildTargets: those are for React Native and Expo.
 
 A native Android app (Gradle with com.android.application and no react-native in package.json) is framework android-native. Before calling, find the app module (androidModule, usually app), whether its build files are Kotlin (.kts) or Groovy (gradleDsl), the Application subclass named by android:name in AndroidManifest.xml (entryFile; leave out when there is none), the launcher Activity's file (mainActivityFile), whether it depends on androidx.navigation (router androidx-navigation), whether it builds OkHttp clients (usesOkHttp), the applicationId of the release build (appId; testerAppId when a build type or flavor with its own applicationId already exists for testers), and the URL scheme of an existing intent filter (urlScheme). The SDK comes from Hallway Test's Maven repository. For android-native leave out platforms (always Android), packageManager, buildSystem and buildTargets.
 
 Before calling, read the project's package.json (an expo dependency means framework expo; expo-router or @react-navigation/native sets router; the lockfile sets packageManager), the Expo config (app.json or app.config.ts/js: scheme) and the root component file (for expo-router the root _layout.tsx, which may be under src/app), and pass it as entryFile.
 
-The result is a plan with the endpoint and app key filled in. If you can edit files and run commands, apply it right away in order, without pasting it to the user first: run the run steps, make the edit steps (merge into existing files, keep what the step says to keep), then run the check step and fix what fails. Ask the user before every ask_user step (pod install, native builds). If you cannot edit the user's files, give the user the steps as instructions.
+The result is a plan with the endpoint and app key filled in. If you can edit files and run commands, apply it right away in order, without pasting it to the user first: run the run steps, make the edit steps (merge into existing files, keep what the step says to keep), then run the check step and fix what fails. Ask the user before every ask_user step (adding the package in Xcode, pod install, native builds). If you cannot edit the user's files, give the user the steps as instructions.
 
 With an SDK older than 0.5.0, tester builds (TestFlight, Play testing tracks) need the SDK switched on in release builds; from 0.5.0 release builds include it and the plan has no tester-build steps. For those older SDKs, also read how the project builds releases and pass buildSystem: eas when eas.json builds them, fastlane when fastlane/Fastfile does (also when CI only runs a fastlane lane), ci-custom for another CI script (buildspec*.yml, .github/workflows/*, bitrise.yml, codemagic.yaml), local when they are built by hand. Pass the EAS profiles, fastlane lanes or CI jobs that build releases as buildTargets. For Expo, pass appId (ios.bundleIdentifier or android.package from the Expo config), and testerAppId when the config already picks a separate ID for tester builds.
 
@@ -105,12 +117,13 @@ Pass appKey to set up an existing app from list_mobile_apps, or appName to creat
     mainActivityFile: z.string().min(1).max(200).optional().describe("android-native: the launcher Activity's file (the <activity> with the MAIN/LAUNCHER intent filter)."),
     gradleDsl: z.enum(["kotlin", "groovy"]).optional().describe("android-native: kotlin when the build files are build.gradle.kts / settings.gradle.kts, groovy for build.gradle (default kotlin)."),
     usesOkHttp: z.boolean().optional().describe("android-native: whether the app builds OkHttp clients (OkHttpClient.Builder, Retrofit, Coil). Network requests are recorded only through OkHttp."),
-    iosTarget: z.string().min(1).max(100).optional().describe("ios-native: the app target's name in Xcode (usually the .xcodeproj's name). The Podfile's target block and the build check use it."),
+    iosTarget: z.string().min(1).max(100).optional().describe("ios-native: the app target's name in Xcode (usually the .xcodeproj's name). The package's target, the Podfile's target block and the build check use it."),
     uiFramework: z.enum(["swiftui", "uikit"]).optional().describe("ios-native: swiftui when the app starts from an @main struct conforming to App, uikit when it starts from an AppDelegate (default swiftui)."),
     sceneDelegateFile: z.string().min(1).max(200).optional().describe("ios-native, UIKit: the SceneDelegate's file when the app uses scenes (UIApplicationSceneManifest in Info.plist)."),
     infoPlist: z.string().min(1).max(200).optional().describe("ios-native: path to the app target's Info.plist file (its INFOPLIST_FILE build setting), also when Xcode generates the rest (GENERATE_INFOPLIST_FILE together with INFOPLIST_FILE: the file's keys are merged in). generated only when the target has no INFOPLIST_FILE at all."),
     iosDeploymentTarget: z.string().regex(/^\d+(\.\d+)?$/).optional().describe("ios-native: the app target's deployment target (IPHONEOS_DEPLOYMENT_TARGET, e.g. 16.0); a new Podfile uses it when it is above 15.1."),
     iosScheme: z.string().min(1).max(100).optional().describe("ios-native: the Xcode scheme that builds the app, when it is not named like iosTarget (xcodebuild -list shows the schemes)."),
+    iosInstall: z.enum(["spm", "cocoapods"]).optional().describe("ios-native: how the SDK is added. spm (default): a Swift package added in Xcode, no Podfile or workspace. cocoapods: a pod from Hallway Test's podspec, only when the project already uses CocoaPods (a Podfile next to the .xcodeproj) and the user wants the SDK there."),
     platforms: z.array(z.enum(["ios", "android"])).min(1).optional().describe("Platforms to set up (default both)."),
     appKey: z.string().min(1).optional().describe("An existing app key from list_mobile_apps."),
     appName: z.string().min(1).max(80).optional().describe("Creates a new app key with this name when appKey is not given. Use the app's display name from app.json or the user."),
@@ -146,6 +159,7 @@ export type SetupArgs = {
   sameAppId?: boolean;
   iosTarget?: string;
   iosScheme?: string;
+  iosInstall?: "spm" | "cocoapods";
   iosDeploymentTarget?: string;
   uiFramework?: "swiftui" | "uikit";
   sceneDelegateFile?: string;
@@ -260,23 +274,30 @@ export async function setupMobileSdk(env: SetupEnv, ownerKey: string, origin: st
 
   if (native) {
     const podspecUrl = `${origin}/sdk/${sdk.file}`;
+    const spm = (args.iosInstall ?? "spm") === "spm";
+    const tag = spmTag(sdk.version, origin);
+    const notBuiltIn = spm
+      ? "the HallwayTestKit library is not added to the app target (General ▸ Frameworks, Libraries, and Embedded Content)"
+      : "the app was built from the .xcodeproj instead of the .xcworkspace (so without the pod)";
     const plan = {
       app: { appKey: app.appKey, name: app.name, created, urlScheme: app.urlScheme },
       endpoint: origin,
-      sdk: { package: IOS_SDK_POD, version: sdk.version, url: podspecUrl },
+      sdk: spm ? { package: IOS_SDK_POD, version: tag, url: IOS_SPM_REPO } : { package: IOS_SDK_POD, version: sdk.version, url: podspecUrl },
       recordings: { count: app.sessionCount, lastAt: app.lastSessionAt, page: `${origin}/app?view=apps` },
-      instructions: "Apply the steps in order in the user's project now: run steps are commands for the project root (the folder with the .xcodeproj), edit steps change one file (create it from ifMissing, or apply changes and keep what keep names), check verifies the result without a device. Ask the user before each ask_user step. Never edit project.pbxproj yourself: what lives there is an ask_user step (pod install changes it, which is expected). Without access to the user's files, give the user these steps as instructions.",
+      instructions: `Apply the steps in order in the user's project now: run steps are commands for the project root (the folder with the .xcodeproj), edit steps change one file (create it from ifMissing, or apply changes and keep what keep names), check verifies the result without a device. Ask the user before each ask_user step. Never edit project.pbxproj yourself: what lives there is an ask_user step (${spm ? "adding the package in Xcode" : "pod install"} changes it, which is expected). Without access to the user's files, give the user these steps as instructions.`,
       requirements: [
-        "iOS 15.1 or newer as the deployment target, Xcode 26 or newer, and CocoaPods (pod --version; install with brew install cocoapods or gem install cocoapods).",
+        spm
+          ? "iOS 15.1 or newer as the deployment target and Xcode 26 or newer (Swift Package Manager is built into Xcode; no CocoaPods)."
+          : "iOS 15.1 or newer as the deployment target, Xcode 26 or newer, and CocoaPods (pod --version; install with brew install cocoapods or gem install cocoapods).",
         "Video and microphone record on a real iPhone only; on the Simulator a session records everything else.",
       ],
-      steps: iosNativeSteps({ ...args, origin, appKey: app.appKey, urlScheme: app.urlScheme ?? undefined, podspecUrl, sdkVersion: sdk.version }),
+      steps: iosNativeSteps({ ...args, origin, appKey: app.appKey, urlScheme: app.urlScheme ?? undefined, podspecUrl, sdkVersion: sdk.version, spmTag: spm ? tag : undefined }),
       afterFirstRecording: [
         "On the iPhone: tap ● Rec, allow screen recording (and the microphone), use the app, then tap ■.",
         `Call setup_mobile_sdk again with appKey ${app.appKey}: recordings.count goes up once the upload finishes. The recording opens at ${origin}/sessions/<id>.`,
         releaseByDefault(sdk.version)
-          ? "No ● Rec button means HallwayTest.configure did not run, it ran with enabled: false, or the app was built from the .xcodeproj instead of the .xcworkspace (so without the pod)."
-          : "No ● Rec button means HallwayTest.configure did not run, the app was built from the .xcodeproj instead of the .xcworkspace (so without the pod), or it is a release build whose bundle ID is not in releaseBundleIds.",
+          ? `No ● Rec button means HallwayTest.configure did not run, it ran with enabled: false, or ${notBuiltIn}.`
+          : `No ● Rec button means HallwayTest.configure did not run, ${notBuiltIn}, or it is a release build whose bundle ID is not in releaseBundleIds.`,
       ],
     };
     return { content: [{ type: "text", text: renderPlan(plan, "swift") }], structuredContent: plan };
@@ -603,7 +624,7 @@ export function redirectSystemPath({ path }: { path: string; initial: boolean })
  * build is left to the user, and the plan tells them so. A tester bundle ID the user already has (testerAppId) is
  * listed instead, which keeps the store build inert.
  */
-export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: string; urlScheme?: string; podspecUrl: string; sdkVersion: string }): SetupStep[] {
+export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: string; urlScheme?: string; podspecUrl: string; sdkVersion: string; spmTag?: string }): SetupStep[] {
   const { origin, appKey, podspecUrl } = input;
   const target = input.iosTarget ?? "<AppTarget>";
   const swiftui = (input.uiFramework ?? "swiftui") === "swiftui";
@@ -613,28 +634,42 @@ export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: stri
   const inRelease = releaseByDefault(input.sdkVersion);
   const testerBuilds = !inRelease && (input.testerBuilds ?? true);
   const testerId = input.testerAppId;
-  const storeWarning = "While releaseBundleIds lists the app's own bundle ID, App Store builds record too (the ● Rec button shows for every user). Tell the user once: before an App Store release, remove the releaseBundleIds line (the SDK then runs in debug builds only) or remove the pod. Or give tester builds a bundle ID of their own and call setup_mobile_sdk again with it as testerAppId.";
+  const storeWarning = "While releaseBundleIds lists the app's own bundle ID, App Store builds record too (the ● Rec button shows for every user). Tell the user once: before an App Store release, remove the releaseBundleIds line (the SDK then runs in debug builds only) or remove the SDK. Or give tester builds a bundle ID of their own and call setup_mobile_sdk again with it as testerAppId.";
   const pod = `pod '${IOS_SDK_POD}', :podspec => '${podspecUrl}'`;
   const app = input.iosTarget ?? "<App>";
   const atLeast151 = (v?: string) => (v && Number(v.split(".")[0]) * 100 + Number(v.split(".")[1] ?? 0) > 1501 ? v : "15.1");
   const platform = atLeast151(input.iosDeploymentTarget);
   const steps: SetupStep[] = [];
+  const spmTag = input.spmTag;
 
-  steps.push({
-    action: "edit",
-    title: "Add the pod",
-    file: "Podfile (next to the .xcodeproj)",
-    ifMissing: `platform :ios, '${platform}'\n\ntarget '${target}' do\n  use_frameworks!\n  ${pod}\nend\n`,
-    changes: [{ where: `inside the target '${target}' do … end block, after the pods already there`, code: pod }],
-    keep: "In an existing Podfile: the other pods, their versions and its linkage settings. If it has no use_frameworks!, do not add one: it changes how the other pods link, and the SDK is a prebuilt framework that CocoaPods embeds either way. (A new Podfile gets use_frameworks!, as above.)",
-    note: `The pod comes from Hallway Test's server, not from the CocoaPods trunk: the podspec URL pins version ${input.sdkVersion}, and Podfile.lock records its checksum. A new Podfile's platform :ios should be the app target's deployment target (IPHONEOS_DEPLOYMENT_TARGET) when that is higher than 15.1. If an existing Podfile sets platform :ios below 15.1, ask the user before raising it (the SDK needs iOS 15.1).`,
-  });
-  steps.push({
-    action: "ask_user",
-    title: "Install the pod",
-    run: "pod install",
-    note: `Ask the user before running it: it downloads the SDK and, in a project that had no Podfile, creates ${app}.xcworkspace. From then on the app is opened and built from the .xcworkspace, not the .xcodeproj (an existing Xcode window on the .xcodeproj must be closed and the workspace opened). pod install also adds its build phases and settings to project.pbxproj: that is expected, and the rule about not editing it is about your own edits. Commit the Podfile, Podfile.lock, the .xcworkspace and the changed project.pbxproj. Pods/ is either committed or listed in .gitignore, as the team prefers (CocoaPods supports both); a project new to CocoaPods usually ignores it.`,
-  });
+  if (spmTag) {
+    steps.push({
+      action: "ask_user",
+      title: "Add the Swift package in Xcode",
+      note: [
+        `Adding a package changes project.pbxproj, so ask the user to do it in Xcode: File ▸ Add Package Dependencies…, paste ${IOS_SPM_REPO} into the search field, set Dependency Rule to Exact Version ${spmTag} and press Add Package; in the next dialog set Add to Target to ${target} for the ${IOS_SDK_POD} library and press Add Package again.`,
+        `Xcode downloads the SDK (a prebuilt framework from Hallway Test's server, pinned by its checksum) and records it in Package.resolved. There is no Podfile and no workspace: the app keeps building from ${app}.xcodeproj (or the .xcworkspace it already had). Commit the changed project.pbxproj and Package.resolved.`,
+        `The SDK needs iOS 15.1: if the app target's deployment target is lower, ask the user before raising it.`,
+        `A project generated by XcodeGen or Tuist gets the package in project.yml or Project.swift instead (url ${IOS_SPM_REPO}, exact version ${spmTag}, product ${IOS_SDK_POD} on the ${target} target), then is regenerated.`,
+      ].join(" "),
+    });
+  } else {
+    steps.push({
+      action: "edit",
+      title: "Add the pod",
+      file: "Podfile (next to the .xcodeproj)",
+      ifMissing: `platform :ios, '${platform}'\n\ntarget '${target}' do\n  use_frameworks!\n  ${pod}\nend\n`,
+      changes: [{ where: `inside the target '${target}' do … end block, after the pods already there`, code: pod }],
+      keep: "In an existing Podfile: the other pods, their versions and its linkage settings. If it has no use_frameworks!, do not add one: it changes how the other pods link, and the SDK is a prebuilt framework that CocoaPods embeds either way. (A new Podfile gets use_frameworks!, as above.)",
+      note: `The pod comes from Hallway Test's server, not from the CocoaPods trunk: the podspec URL pins version ${input.sdkVersion}, and Podfile.lock records its checksum. A new Podfile's platform :ios should be the app target's deployment target (IPHONEOS_DEPLOYMENT_TARGET) when that is higher than 15.1. If an existing Podfile sets platform :ios below 15.1, ask the user before raising it (the SDK needs iOS 15.1).`,
+    });
+    steps.push({
+      action: "ask_user",
+      title: "Install the pod",
+      run: "pod install",
+      note: `Ask the user before running it: it downloads the SDK and, in a project that had no Podfile, creates ${app}.xcworkspace. From then on the app is opened and built from the .xcworkspace, not the .xcodeproj (an existing Xcode window on the .xcodeproj must be closed and the workspace opened). pod install also adds its build phases and settings to project.pbxproj: that is expected, and the rule about not editing it is about your own edits. Commit the Podfile, Podfile.lock, the .xcworkspace and the changed project.pbxproj. Pods/ is either committed or listed in .gitignore, as the team prefers (CocoaPods supports both); a project new to CocoaPods usually ignores it.`,
+    });
+  }
 
   const micText = "Test sessions record the microphone together with the screen, so your comments while testing can be heard.";
   if (plist) {
@@ -737,22 +772,28 @@ export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: stri
   }
 
   const workspace = input.iosTarget ? `${input.iosTarget}.xcworkspace` : "<App>.xcworkspace";
+  const project = `${app}.xcodeproj`;
+  // A Swift package needs no workspace; a project that already has one keeps building from it.
+  const build = spmTag ? `-project ${project}` : `-workspace ${workspace}`;
+  const opened = spmTag ? `${project} (or its .xcworkspace, if the project has one)` : `${workspace} (not the .xcodeproj)`;
   const scheme_ = input.iosScheme ?? input.iosTarget ?? "<scheme>";
   steps.push({
     action: "check",
     title: "Check the setup",
     checks: [
-      `Podfile.lock lists ${IOS_SDK_POD} (${input.sdkVersion}), and Pods/${IOS_SDK_POD}/${IOS_SDK_POD}.xcframework exists.`,
+      spmTag
+        ? `Package.resolved (${project}/project.xcworkspace/xcshareddata/swiftpm/, or the .xcworkspace's xcshareddata/swiftpm/) lists hallwaytest-ios at version ${spmTag}.`
+        : `Podfile.lock lists ${IOS_SDK_POD} (${input.sdkVersion}), and Pods/${IOS_SDK_POD}/${IOS_SDK_POD}.xcframework exists.`,
       plist ? `${plist} has NSMicrophoneUsageDescription${scheme ? ` and CFBundleURLTypes with the scheme ${scheme}` : ""} (plutil -lint passes).` : "",
       `HallwayTest.configure runs at launch with endpoint "${origin}" and appKey "${appKey}"${!releaseIds ? "" : testerId ? ` and releaseBundleIds ["${testerId}"]` : " and releaseBundleIds [Bundle.main.bundleIdentifier ?? \"\"]"}.`,
       scheme ? (swiftui ? "The root view's .onOpenURL calls HallwayTest.handle(url)." : input.sceneDelegateFile ? "The scene delegate passes connectionOptions.urlContexts and openURLContexts to HallwayTest.handle." : "application(_:open:options:) calls HallwayTest.handle(url).") : "",
-      `xcodebuild -workspace ${workspace} -scheme "${scheme_}" -destination 'generic/platform=iOS Simulator' -derivedDataPath build -quiet build succeeds (no device or signing needed), and build/Build/Products/Debug-iphonesimulator/${app}.app/Frameworks/${IOS_SDK_POD}.framework exists. Success is exit code 0: with -quiet a successful build prints nothing, and an "IDERunDestination: Supported platforms … is empty" line is harmless. If the scheme is not found, xcodebuild -list -workspace ${workspace} shows the schemes. When the project shares none (no xcshareddata/xcschemes), Xcode makes per-user schemes that CI does not see: tell the user to tick Shared on the app's scheme (Product ▸ Scheme ▸ Manage Schemes) if they build in CI. Add build/ to .gitignore if it is not ignored yet.`,
+      `xcodebuild ${build} -scheme "${scheme_}" -destination 'generic/platform=iOS Simulator' -derivedDataPath build -quiet build succeeds (no device or signing needed${spmTag ? "; use -workspace instead of -project when the project has an .xcworkspace" : ""}), and build/Build/Products/Debug-iphonesimulator/${app}.app/Frameworks/${IOS_SDK_POD}.framework exists. Success is exit code 0: with -quiet a successful build prints nothing, and an "IDERunDestination: Supported platforms … is empty" line is harmless. If the scheme is not found, xcodebuild -list ${build} shows the schemes. When the project shares none (no xcshareddata/xcschemes), Xcode makes per-user schemes that CI does not see: tell the user to tick Shared on the app's scheme (Product ▸ Scheme ▸ Manage Schemes) if they build in CI. Add build/ to .gitignore if it is not ignored yet.`,
     ].filter(Boolean),
   });
   steps.push({
     action: "ask_user",
     title: "Run on an iPhone",
-    note: `Ask the user to open ${workspace} in Xcode (not the .xcodeproj), pick their connected iPhone and press Run; the first time, Xcode may ask for a signing team on the ${target} target (a free Apple ID works for development). A development build runs the SDK; the ● Rec button appears over the app. Video and microphone need a real iPhone.`,
+    note: `Ask the user to open ${opened} in Xcode, pick their connected iPhone and press Run; the first time, Xcode may ask for a signing team on the ${target} target (a free Apple ID works for development). A development build runs the SDK; the ● Rec button appears over the app. Video and microphone need a real iPhone.`,
   });
   if (testerBuilds) {
     const archive = testerId ? `build/${target}-testers.xcarchive` : `build/${target}.xcarchive`;
@@ -761,8 +802,8 @@ export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: stri
       title: "Build for testers (TestFlight)",
       ...(testerId ? { onlyIf: `a build configuration or scheme with the bundle ID ${testerId} exists (ask the user which scheme archives it)` } : {}),
       run: testerId
-        ? `xcodebuild -workspace ${workspace} -scheme "<the tester scheme>" archive -archivePath ${archive}`
-        : `xcodebuild -workspace ${workspace} -scheme "${scheme_}" -configuration Release archive -archivePath ${archive}`,
+        ? `xcodebuild ${build} -scheme "<the tester scheme>" archive -archivePath ${archive}`
+        : `xcodebuild ${build} -scheme "${scheme_}" -configuration Release archive -archivePath ${archive}`,
       note: testerId
         ? `Ask the user before running it: it archives a release build with the bundle ID ${testerId}, which then goes to TestFlight (Xcode Organizer ▸ Distribute App, or the user's fastlane lane). The App Store build keeps its own bundle ID, which is not in releaseBundleIds, so the SDK does nothing there: no swizzling, no button, no files.`
         : `Ask the user before running it: it archives the usual release build, which then goes to TestFlight (Xcode Organizer ▸ Distribute App ▸ TestFlight, or the user's own lane). Testers see the ● Rec button in it. ${storeWarning}`,

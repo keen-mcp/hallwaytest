@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, test } from "vitest";
 import { createMcpServer } from "../src/mcp/server";
-import { latestAndroidSdk, latestIosSdk, latestSdk, mavenFileOf, sdkFileOf, type SetupStep } from "../src/mobile/sdk-setup";
+import { IOS_SPM_REPO, latestAndroidSdk, latestIosSdk, latestSdk, mavenFileOf, sdkFileOf, spmTag, type SetupStep } from "../src/mobile/sdk-setup";
 import { d1, migratedSqlite } from "./support/sqlite-d1";
 
 const OWNER = "00000000-0000-4000-8000-0000000000aa";
@@ -40,7 +40,7 @@ type Plan = {
   steps: SetupStep[];
 };
 
-async function tool(options: { scopes?: string[]; sdk?: string[] } = {}) {
+async function tool(options: { scopes?: string[]; sdk?: string[]; origin?: string } = {}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const server = createMcpServer({
     ASSETS_URL: "https://ux-audit-mcp.keenmcp.workers.dev",
@@ -48,7 +48,7 @@ async function tool(options: { scopes?: string[]; sdk?: string[] } = {}) {
     HUB_QA_SEED_ID: "seed",
     TASK_CURSOR_SIGNING_SECRET: "test-cursor-signing-secret",
     MOBILE_FILES: bucketWith(options.sdk ?? ["sdk/hallwaytest-react-native-0.1.0.tgz"]),
-  }, { ownerKey: OWNER, grantedScopes: (options.scopes ?? ["runs:read", "tests:dispatch"]) as never }, { publicOrigin: ORIGIN });
+  }, { ownerKey: OWNER, grantedScopes: (options.scopes ?? ["runs:read", "tests:dispatch"]) as never }, { publicOrigin: options.origin ?? ORIGIN });
   const client = new Client({ name: "sdk-setup-test", version: "1.0.0" });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -364,9 +364,9 @@ describe("setup_mobile_sdk", () => {
     const IOS = ["sdk/hallwaytest-react-native-0.3.0.tgz", "sdk/HallwayTestKit-0.3.0.xcframework.zip", "sdk/HallwayTestKit-0.3.0.podspec"];
     const PODSPEC = `${ORIGIN}/sdk/HallwayTestKit-0.3.0.podspec`;
 
-    test("SwiftUI with an Info.plist and a scheme: pod, plist, configure with onOpenURL, screens, tester build", async () => {
+    test("SwiftUI with an Info.plist and a scheme, through CocoaPods: pod, plist, configure with onOpenURL, screens, tester build", async () => {
       const call = await tool({ sdk: IOS });
-      const result = await call({ framework: "ios-native", appName: "Shop", urlScheme: "shop", iosTarget: "Shop", iosDeploymentTarget: "16.0", uiFramework: "swiftui", entryFile: "Shop/ShopApp.swift", infoPlist: "Shop/Info.plist", appId: "com.acme.shop" });
+      const result = await call({ framework: "ios-native", iosInstall: "cocoapods", appName: "Shop", urlScheme: "shop", iosTarget: "Shop", iosDeploymentTarget: "16.0", uiFramework: "swiftui", entryFile: "Shop/ShopApp.swift", infoPlist: "Shop/Info.plist", appId: "com.acme.shop" });
 
       expect(result.isError).toBe(false);
       const { plan } = result;
@@ -450,13 +450,48 @@ describe("setup_mobile_sdk", () => {
 
     test("no tester builds: no releaseBundleIds, the SDK stays in debug builds", async () => {
       const call = await tool({ sdk: IOS });
-      const { plan } = await call({ framework: "ios-native", appName: "Notes", testerBuilds: false, iosDeploymentTarget: "14.0" });
+      const { plan } = await call({ framework: "ios-native", iosInstall: "cocoapods", appName: "Notes", testerBuilds: false, iosDeploymentTarget: "14.0" });
       // Never below the SDK's own minimum.
       expect(step(plan, "Add the pod")!.ifMissing).toContain("platform :ios, '15.1'");
       expect(code(step(plan, "Start the SDK"))).not.toContain("releaseBundleIds");
       expect(plan.steps.some((s) => s.title.startsWith("Build for testers"))).toBe(false);
       // No scheme: no link handling.
       expect(code(step(plan, "Start the SDK"))).not.toContain("onOpenURL");
+    });
+
+    test("by default a Swift package: added in Xcode at the exact version, no Podfile, built from the .xcodeproj", async () => {
+      const call = await tool({ sdk: IOS });
+      const result = await call({ framework: "ios-native", appName: "Shop", urlScheme: "shop", iosTarget: "Shop", uiFramework: "swiftui", entryFile: "Shop/ShopApp.swift", infoPlist: "Shop/Info.plist", appId: "com.acme.shop" });
+
+      expect(result.isError).toBe(false);
+      const { plan, text } = result;
+      expect(plan.sdk).toMatchObject({ version: "0.3.0", url: IOS_SPM_REPO });
+      expect(plan.steps.map((s) => s.title).slice(0, 2)).toEqual(["Add the Swift package in Xcode", "Add the microphone text and the URL scheme to Info.plist"]);
+      const add = step(plan, "Add the Swift package in Xcode")!;
+      expect(add.action).toBe("ask_user");
+      expect(add.note).toContain(`paste ${IOS_SPM_REPO}`);
+      expect(add.note).toContain("Exact Version 0.3.0");
+      expect(add.note).toContain("Add to Target to Shop for the HallwayTestKit library");
+      expect(add.note).toContain("Package.resolved");
+      // Nothing of CocoaPods anywhere in the plan.
+      expect(text).not.toMatch(/pod install|Podfile\.lock|Pods\/|\.xcworkspace \(not/);
+      expect(text).not.toContain("CocoaPods (pod --version");
+      expect(checks(plan, "Check the setup")).toContain("lists hallwaytest-ios at version 0.3.0");
+      expect(checks(plan, "Check the setup")).toContain('xcodebuild -project Shop.xcodeproj -scheme "Shop"');
+      expect(step(plan, "Run on an iPhone")!.note).toContain("open Shop.xcodeproj");
+      expect(testerBuild(plan).run).toBe('xcodebuild -project Shop.xcodeproj -scheme "Shop" -configuration Release archive -archivePath build/Shop.xcarchive');
+      expect(text).toContain("Frameworks, Libraries, and Embedded Content");
+      // The same configure call as with the pod.
+      expect(code(step(plan, "Start the SDK"))).toContain("import HallwayTestKit");
+    });
+
+    test("stage offers the prerelease tag whose Package.swift points at the stage zip", async () => {
+      const stage = "https://ux-audit-mcp-stage.sage-stone.workers.dev";
+      const { plan } = await (await tool({ sdk: IOS, origin: stage }))({ framework: "ios-native", appName: "Shop", iosTarget: "Shop" });
+      expect(plan.sdk).toMatchObject({ version: "0.3.0-stage", url: IOS_SPM_REPO });
+      expect(step(plan, "Add the Swift package in Xcode")!.note).toContain("Exact Version 0.3.0-stage");
+      expect(spmTag("0.5.0", ORIGIN)).toBe("0.5.0");
+      expect(spmTag("0.5.0", stage)).toBe("0.5.0-stage");
     });
 
     test("fails without a podspec on the server or with Android, and creates no key", async () => {
