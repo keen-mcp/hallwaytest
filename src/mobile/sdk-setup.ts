@@ -18,6 +18,13 @@
  *
  * framework "android-native" is a Kotlin (or Java) app without React Native: it gets ai.hallwaytest:hallwaytest-android
  * (and hallwaytest-navigation) from the Maven repository this Worker serves at /sdk/maven (upload-sdk --android).
+ *
+ * framework "kotlin-multiplatform" is a Kotlin Multiplatform app (shared Kotlin code, usually a Compose Multiplatform
+ * UI, with an Android app and an iOS app): the Android app gets the Android SDK as above and the iOS app (iosApp) the
+ * Swift package, both with the same app key. The shared code gets a small bridge (HallwayTestScreens) so screens of
+ * the shared navigation are named on iOS too, where the whole Compose UI is one UIViewController, and Ktor's
+ * OkHttp engine gets the SDK's interceptor on Android (Ktor's Darwin engine uses NSURLSession, which the iOS SDK
+ * records as it is).
  */
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -87,6 +94,7 @@ export const setupResultSchema = {
   app: z.object({ appKey: z.string(), name: z.string(), created: z.boolean(), urlScheme: z.string().nullable() }),
   endpoint: z.string(),
   sdk: z.object({ package: z.string(), version: z.string(), url: z.string() }),
+  iosSdk: z.object({ package: z.string(), version: z.string(), url: z.string() }).optional().describe("kotlin-multiplatform: the iOS app's Swift package (sdk is the Android app's)."),
   recordings: z.object({ count: z.number(), lastAt: z.string().nullable(), page: z.string() }),
   instructions: z.string(),
   requirements: z.array(z.string()),
@@ -96,11 +104,13 @@ export const setupResultSchema = {
 
 export const SETUP_MOBILE_SDK_TOOL = {
   title: "Set Up Mobile SDK",
-  description: `Installs the Hallway Test SDK in the user's React Native, Expo, native iOS (Swift) or native Android (Kotlin) app, so the user and their team can record sessions of the app themselves and Hallway Test's testers can record usability tests of it (screen video, voice, taps, screens, network, logs, crashes), for audits with the mobile_* tools. Use when the user asks to set up Hallway Test, to record or audit their own mobile app, or to test a mobile app and the project does not have the SDK yet (${SDK_PACKAGE} in package.json, the ${IOS_SDK_POD} pod or Swift package, or ${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT} in Gradle), when list_mobile_apps is empty, or when create_usability_task needs an appKey the user does not have.
+  description: `Installs the Hallway Test SDK in the user's React Native, Expo, native iOS (Swift), native Android (Kotlin) or Kotlin Multiplatform app, so the user and their team can record sessions of the app themselves and Hallway Test's testers can record usability tests of it (screen video, voice, taps, screens, network, logs, crashes), for audits with the mobile_* tools. Use when the user asks to set up Hallway Test, to record or audit their own mobile app, or to test a mobile app and the project does not have the SDK yet (${SDK_PACKAGE} in package.json, the ${IOS_SDK_POD} pod or Swift package, or ${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT} in Gradle), when list_mobile_apps is empty, or when create_usability_task needs an appKey the user does not have.
 
 A native iOS app (an .xcodeproj or .xcworkspace and no react-native in package.json) is framework ios-native. Before calling, find the app target's name (the .xcodeproj's name is usually the same), whether the app is SwiftUI (an @main struct conforming to App) or UIKit (an AppDelegate, with a SceneDelegate when it uses scenes), the target's Info.plist (or that it has none because Xcode generates it), the URL scheme (CFBundleURLTypes) and the bundle ID (PRODUCT_BUNDLE_IDENTIFIER), and pass them as iosTarget (and iosScheme when the scheme that builds the app has another name), iosDeploymentTarget, uiFramework, entryFile (the App struct's file or AppDelegate.swift), sceneDelegateFile, infoPlist, urlScheme and appId (testerAppId when a tester configuration already exists). The SDK is added as a Swift package (Xcode's Add Package Dependencies; no Podfile, no workspace); pass iosInstall cocoapods instead only when the project already has a Podfile and the user wants the SDK there. For ios-native leave out platforms (always iOS), router, packageManager, buildSystem and buildTargets: those are for React Native and Expo.
 
 A native Android app (Gradle with com.android.application and no react-native in package.json) is framework android-native. Before calling, find the app module (androidModule, usually app), whether its build files are Kotlin (.kts) or Groovy (gradleDsl), the Application subclass named by android:name in AndroidManifest.xml (entryFile; leave out when there is none), the launcher Activity's file (mainActivityFile), whether it depends on androidx.navigation (router androidx-navigation), whether it builds OkHttp clients (usesOkHttp), the applicationId of the release build (appId; testerAppId when a build type or flavor with its own applicationId already exists for testers), and the URL scheme of an existing intent filter (urlScheme). The SDK comes from Hallway Test's Maven repository. For android-native leave out platforms (always Android), packageManager, buildSystem and buildTargets.
+
+A Kotlin Multiplatform app (a Gradle build with the org.jetbrains.kotlin.multiplatform plugin and an iosApp Xcode project, usually a Compose Multiplatform UI) is framework kotlin-multiplatform, even though it has an Android app module and an Xcode project. Before calling, find the shared module with the common code (sharedModule: shared, or composeApp in older templates), the module that builds the Android app (androidModule: androidApp, or the same composeApp when one module has both androidTarget() and com.android.application), the iOS framework's baseName in the shared module's binaries.framework { } (iosFramework, e.g. Shared or ComposeApp), whether the shared UI uses Navigation Compose (org.jetbrains.androidx.navigation: router androidx-navigation), whether the shared code makes requests with Ktor (usesKtor), and on the iOS side the same facts as for ios-native: iosTarget (usually iosApp), the SwiftUI App struct's file (iosEntryFile, often iosApp/iosApp/iOSApp.swift), infoPlist, iosDeploymentTarget; on the Android side the Application subclass (entryFile; leave out when there is none), mainActivityFile and gradleDsl. Pass urlScheme when either app has one (use the same scheme in both). One app key serves both apps; platforms limits the setup to one of them.
 
 Before calling, read the project's package.json (an expo dependency means framework expo; expo-router or @react-navigation/native sets router; the lockfile sets packageManager), the Expo config (app.json or app.config.ts/js: scheme) and the root component file (for expo-router the root _layout.tsx, which may be under src/app), and pass it as entryFile.
 
@@ -110,10 +120,14 @@ With an SDK older than 0.5.0, tester builds (TestFlight, Play testing tracks) ne
 
 Pass appKey to set up an existing app from list_mobile_apps, or appName to create a new app key. Without either, the account's only app is used. After the user records a test, call again with the same appKey: recordings.count shows whether the upload arrived.`,
   inputSchema: {
-    framework: z.enum(["expo", "react-native", "ios-native", "android-native"]).describe("expo when package.json depends on expo, react-native for a bare React Native app, ios-native for a Swift or Objective-C iOS app without React Native, android-native for a Kotlin or Java Android app without React Native."),
-    router: z.enum(["expo-router", "react-navigation", "androidx-navigation", "none"]).optional().describe("The app's navigation library, so recordings name each screen. expo-router when package.json has expo-router, react-navigation for @react-navigation/native. android-native: androidx-navigation when the app module depends on androidx.navigation (navigation-compose or navigation-fragment)."),
+    framework: z.enum(["expo", "react-native", "ios-native", "android-native", "kotlin-multiplatform"]).describe("expo when package.json depends on expo, react-native for a bare React Native app, ios-native for a Swift or Objective-C iOS app without React Native, android-native for a Kotlin or Java Android app without React Native, kotlin-multiplatform for a Kotlin Multiplatform app (shared Kotlin code with an Android app and an iOS app, usually Compose Multiplatform)."),
+    router: z.enum(["expo-router", "react-navigation", "androidx-navigation", "none"]).optional().describe("The app's navigation library, so recordings name each screen. expo-router when package.json has expo-router, react-navigation for @react-navigation/native. android-native: androidx-navigation when the app module depends on androidx.navigation (navigation-compose or navigation-fragment). kotlin-multiplatform: androidx-navigation when the shared code uses Navigation Compose (org.jetbrains.androidx.navigation:navigation-compose)."),
     entryFile: z.string().min(1).max(200).optional().describe("Path from the project root to the file that renders the app's root: the root _layout.tsx for expo-router (app/_layout.tsx or src/app/_layout.tsx), otherwise the root component (usually App.tsx). ios-native: the file with the @main App struct (SwiftUI) or AppDelegate.swift (UIKit). android-native: the app's Application subclass (android:name of <application> in AndroidManifest.xml); leave out when it has none."),
-    androidModule: z.string().regex(/^[A-Za-z0-9_:-]+$/).max(80).optional().describe("android-native: the Gradle module that builds the app (com.android.application), default app."),
+    androidModule: z.string().regex(/^[A-Za-z0-9_:-]+$/).max(80).optional().describe("android-native: the Gradle module that builds the app (com.android.application), default app. kotlin-multiplatform: the module that builds the Android app, default androidApp (composeApp when one module has both androidTarget() and com.android.application)."),
+    sharedModule: z.string().regex(/^[A-Za-z0-9_:-]+$/).max(80).optional().describe("kotlin-multiplatform: the Gradle module with the shared Kotlin code (commonMain), default shared."),
+    iosFramework: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(80).optional().describe("kotlin-multiplatform: baseName of the shared module's iOS framework (binaries.framework { baseName = … }), what Swift imports; default Shared."),
+    iosEntryFile: z.string().min(1).max(200).optional().describe("kotlin-multiplatform: the iOS app's file with the @main App struct (often iosApp/iosApp/iOSApp.swift)."),
+    usesKtor: z.boolean().optional().describe("kotlin-multiplatform: whether the shared code makes requests with Ktor (io.ktor:ktor-client-core)."),
     mainActivityFile: z.string().min(1).max(200).optional().describe("android-native: the launcher Activity's file (the <activity> with the MAIN/LAUNCHER intent filter)."),
     gradleDsl: z.enum(["kotlin", "groovy"]).optional().describe("android-native: kotlin when the build files are build.gradle.kts / settings.gradle.kts, groovy for build.gradle (default kotlin)."),
     usesOkHttp: z.boolean().optional().describe("android-native: whether the app builds OkHttp clients (OkHttpClient.Builder, Retrofit, Coil). Network requests are recorded only through OkHttp."),
@@ -124,7 +138,7 @@ Pass appKey to set up an existing app from list_mobile_apps, or appName to creat
     iosDeploymentTarget: z.string().regex(/^\d+(\.\d+)?$/).optional().describe("ios-native: the app target's deployment target (IPHONEOS_DEPLOYMENT_TARGET, e.g. 16.0); a new Podfile uses it when it is above 15.1."),
     iosScheme: z.string().min(1).max(100).optional().describe("ios-native: the Xcode scheme that builds the app, when it is not named like iosTarget (xcodebuild -list shows the schemes)."),
     iosInstall: z.enum(["spm", "cocoapods"]).optional().describe("ios-native: how the SDK is added. spm (default): a Swift package added in Xcode, no Podfile or workspace. cocoapods: a pod from Hallway Test's podspec, only when the project already uses CocoaPods (a Podfile next to the .xcodeproj) and the user wants the SDK there."),
-    platforms: z.array(z.enum(["ios", "android"])).min(1).optional().describe("Platforms to set up (default both)."),
+    platforms: z.array(z.enum(["ios", "android"])).min(1).optional().describe("Platforms to set up (default both). kotlin-multiplatform: both unless the user wants only one of the two apps."),
     appKey: z.string().min(1).optional().describe("An existing app key from list_mobile_apps."),
     appName: z.string().min(1).max(80).optional().describe("Creates a new app key with this name when appKey is not given. Use the app's display name from app.json or the user."),
     urlScheme: z.string().min(1).max(64).optional().describe("The app's URL scheme without ://, from scheme in the Expo config or the iOS/Android config. Lets testers start a recording for a task from a link."),
@@ -139,7 +153,7 @@ Pass appKey to set up an existing app from list_mobile_apps, or appName to creat
   outputSchema: setupResultSchema,
 } as const;
 
-type Framework = "expo" | "react-native" | "ios-native" | "android-native";
+type Framework = "expo" | "react-native" | "ios-native" | "android-native" | "kotlin-multiplatform";
 type Router = "expo-router" | "react-navigation" | "androidx-navigation" | "none";
 
 export type SetupArgs = {
@@ -168,6 +182,10 @@ export type SetupArgs = {
   mainActivityFile?: string;
   gradleDsl?: "kotlin" | "groovy";
   usesOkHttp?: boolean;
+  sharedModule?: string;
+  iosFramework?: string;
+  iosEntryFile?: string;
+  usesKtor?: boolean;
 };
 
 type BuildSystem = "eas" | "fastlane" | "ci-custom" | "local";
@@ -234,6 +252,7 @@ async function newest(bucket: Pick<R2Bucket, "list">, prefix: string, pattern: R
  * existing key can be set up.
  */
 export async function setupMobileSdk(env: SetupEnv, ownerKey: string, origin: string, args: SetupArgs, canCreate: boolean): Promise<CallToolResult> {
+  if (args.framework === "kotlin-multiplatform") return setupKotlinMultiplatform(env, ownerKey, origin, args, canCreate);
   const native = args.framework === "ios-native";
   const androidNative = args.framework === "android-native";
   if (native && args.platforms?.some((p) => p !== "ios")) return failure("framework ios-native is an iOS app: pass platforms [\"ios\"] or leave platforms out. An Android app needs its own setup.");
@@ -243,35 +262,10 @@ export async function setupMobileSdk(env: SetupEnv, ownerKey: string, origin: st
   const sdk = env.MOBILE_FILES ? await latest(env.MOBILE_FILES).catch(() => null) : null;
   if (!sdk) return failure(`The Hallway Test ${native ? "iOS SDK" : androidNative ? "Android SDK" : "SDK package"} is not available on this server yet, so it cannot be installed. Nothing was changed. Tell the user to contact Hallway Test support; do not install the SDK from another source.`);
 
-  const apps = createMobileAppStore(env.DB);
   const platforms = native ? (["ios"] as MobilePlatform[]) : androidNative ? (["android"] as MobilePlatform[]) : args.platforms?.length ? [...new Set(args.platforms)] : (["ios", "android"] as MobilePlatform[]);
-
-  let app: MobileApp | null;
-  let created = false;
-  if (args.appKey) {
-    app = await apps.get(ownerKey, args.appKey);
-    if (!app || app.revokedAt) return failure("appKey is not one of this account's live app keys. Call list_mobile_apps, or pass appName instead to create a new key.");
-  } else if (args.appName) {
-    if (!canCreate) return failure("Creating an app key needs the tests:dispatch scope. Ask the user to create one on the Mobile apps page and pass it as appKey.");
-    const fields = validateMobileApp({ name: args.appName, platform: platforms.length === 1 ? platforms[0] : null, urlScheme: args.urlScheme ?? null });
-    if ("error" in fields) return failure(`${fields.error}. No app key was created.`);
-    app = await apps.create(ownerKey, { name: fields.name!, platform: fields.platform ?? null, urlScheme: fields.urlScheme ?? null });
-    created = true;
-  } else {
-    const live = (await apps.list(ownerKey)).filter((a) => !a.revokedAt);
-    if (live.length !== 1) {
-      return failure(live.length
-        ? `This account has ${live.length} apps: ${live.map((a) => `${a.name} (${a.appKey})`).join(", ")}. Ask the user which one this project is and call again with its appKey, or pass appName for a new one.`
-        : "This account has no app key yet. Call again with appName set to the app's name to create one.");
-    }
-    app = live[0];
-  }
-
-  // A scheme given now fills in a key that was created without one, so tasks get start links.
-  if (!created && args.urlScheme && !app.urlScheme) {
-    const fields = validateMobileApp({ urlScheme: args.urlScheme }, true);
-    if (!("error" in fields)) app = (await apps.update(ownerKey, app.appKey, { urlScheme: fields.urlScheme ?? null })) ?? app;
-  }
+  const found = await appFor(env, ownerKey, args, platforms, canCreate);
+  if ("error" in found) return found.error;
+  const { app, created } = found;
 
   if (native) {
     const podspecUrl = `${origin}/sdk/${sdk.file}`;
@@ -351,6 +345,291 @@ export async function setupMobileSdk(env: SetupEnv, ownerKey: string, origin: st
     ],
   };
   return { content: [{ type: "text", text: renderPlan(plan) }], structuredContent: plan };
+}
+
+/** The app key to set up: the one passed, a new one (appName), or the account's only app. */
+async function appFor(env: SetupEnv, ownerKey: string, args: SetupArgs, platforms: MobilePlatform[], canCreate: boolean): Promise<{ app: MobileApp; created: boolean } | { error: CallToolResult }> {
+  const apps = createMobileAppStore(env.DB);
+  let app: MobileApp | null;
+  let created = false;
+  if (args.appKey) {
+    app = await apps.get(ownerKey, args.appKey);
+    if (!app || app.revokedAt) return { error: failure("appKey is not one of this account's live app keys. Call list_mobile_apps, or pass appName instead to create a new key.") };
+  } else if (args.appName) {
+    if (!canCreate) return { error: failure("Creating an app key needs the tests:dispatch scope. Ask the user to create one on the Mobile apps page and pass it as appKey.") };
+    const fields = validateMobileApp({ name: args.appName, platform: platforms.length === 1 ? platforms[0] : null, urlScheme: args.urlScheme ?? null });
+    if ("error" in fields) return { error: failure(`${fields.error}. No app key was created.`) };
+    app = await apps.create(ownerKey, { name: fields.name!, platform: fields.platform ?? null, urlScheme: fields.urlScheme ?? null });
+    created = true;
+  } else {
+    const live = (await apps.list(ownerKey)).filter((a) => !a.revokedAt);
+    if (live.length !== 1) {
+      return { error: failure(live.length
+        ? `This account has ${live.length} apps: ${live.map((a) => `${a.name} (${a.appKey})`).join(", ")}. Ask the user which one this project is and call again with its appKey, or pass appName for a new one.`
+        : "This account has no app key yet. Call again with appName set to the app's name to create one.") };
+    }
+    app = live[0];
+  }
+
+  // A scheme given now fills in a key that was created without one, so tasks get start links.
+  if (!created && args.urlScheme && !app.urlScheme) {
+    const fields = validateMobileApp({ urlScheme: args.urlScheme }, true);
+    if (!("error" in fields)) app = (await apps.update(ownerKey, app.appKey, { urlScheme: fields.urlScheme ?? null })) ?? app;
+  }
+  return { app, created };
+}
+
+/** framework kotlin-multiplatform: the Android app gets the Android SDK, iosApp the Swift package, the shared code a bridge. */
+async function setupKotlinMultiplatform(env: SetupEnv, ownerKey: string, origin: string, args: SetupArgs, canCreate: boolean): Promise<CallToolResult> {
+  const platforms = args.platforms?.length ? [...new Set(args.platforms)] : (["ios", "android"] as MobilePlatform[]);
+  const android = platforms.includes("android");
+  const ios = platforms.includes("ios");
+  const androidSdk = android && env.MOBILE_FILES ? await latestAndroidSdk(env.MOBILE_FILES).catch(() => null) : null;
+  const iosSdk = ios && env.MOBILE_FILES ? await latestIosSdk(env.MOBILE_FILES).catch(() => null) : null;
+  if ((android && !androidSdk) || (ios && !iosSdk)) {
+    return failure(`The Hallway Test ${android && !androidSdk ? "Android SDK" : "iOS SDK"} is not available on this server yet, so it cannot be installed. Nothing was changed. Tell the user to contact Hallway Test support; do not install the SDK from another source.`);
+  }
+
+  const found = await appFor(env, ownerKey, args, platforms, canCreate);
+  if ("error" in found) return found.error;
+  const { app, created } = found;
+
+  const mavenUrl = `${origin}/sdk/maven`;
+  const tag = iosSdk ? spmTag(iosSdk.version, origin) : undefined;
+  const androidPlan = androidSdk ? { package: `${ANDROID_SDK_GROUP}:${ANDROID_SDK_ARTIFACT}`, version: androidSdk.version, url: mavenUrl } : null;
+  const iosPlan = iosSdk ? { package: IOS_SDK_POD, version: tag!, url: IOS_SPM_REPO } : null;
+  const iosTarget = args.iosTarget ?? "iosApp";
+  const plan = {
+    app: { appKey: app.appKey, name: app.name, created, urlScheme: app.urlScheme },
+    endpoint: origin,
+    sdk: (androidPlan ?? iosPlan)!,
+    ...(androidPlan && iosPlan ? { iosSdk: iosPlan } : {}),
+    recordings: { count: app.sessionCount, lastAt: app.lastSessionAt, page: `${origin}/app?view=apps` },
+    instructions: `Apply the steps in order in the user's project now: Gradle commands run in the project root (the folder with settings.gradle.kts and gradlew)${ios ? `, xcodebuild in the folder with ${iosTarget}.xcodeproj (usually ${iosTarget}/)` : ""}; edit steps change one file (create it from ifMissing, or apply changes and keep what keep names), check verifies the result without a device. Ask the user before each ask_user step.${ios ? " Never edit project.pbxproj yourself: adding the Swift package is an ask_user step in Xcode." : ""} Without access to the user's files, give the user these steps as instructions.`,
+    requirements: [
+      ...(android ? ["Android: minSdk 24 or higher, compileSdk 36, Android Gradle Plugin 8 or 9, Kotlin 2.1 or newer."] : []),
+      ...(ios ? ["iOS: deployment target 15.1 or newer and Xcode 26 or newer on a Mac; the SDK comes as a Swift package (no CocoaPods). Video and microphone record on a real iPhone only."] : []),
+      "Kotlin Multiplatform with Compose Multiplatform or native UI per platform; the shared code needs no Hallway Test dependency in commonMain.",
+    ],
+    steps: kotlinMultiplatformSteps({ ...args, platforms, origin, appKey: app.appKey, urlScheme: app.urlScheme ?? undefined, mavenUrl, androidSdkVersion: androidSdk?.version, iosSdkVersion: iosSdk?.version, spmTag: tag, podspecUrl: iosSdk ? `${origin}/sdk/${iosSdk.file}` : "" }),
+    afterFirstRecording: [
+      `On a device: tap ● Rec, allow screen ${android ? "sharing" : "recording"} (and the microphone), use the app, then tap ■.${android && ios ? " Try both apps: they share the app key." : ""}`,
+      `Call setup_mobile_sdk again with appKey ${app.appKey}: recordings.count goes up once the upload finishes. The recording opens at ${origin}/sessions/<id>.`,
+      "No ● Rec button means HallwayTest.configure did not run: on Android the Application class is not registered in the manifest (logcat tag HallwayTest says why), on iOS the App struct's init() does not call it or the HallwayTestKit library is not added to the app target.",
+      ios ? "Screens on iOS come from HallwayTestScreens.tracker: if an iOS recording shows only one screen, the Swift side did not set the tracker, or the shared navigation does not call TrackScreens / HallwayTestScreens.track." : "",
+    ].filter(Boolean),
+  };
+  return { content: [{ type: "text", text: renderPlan(plan, "kotlin") }], structuredContent: plan };
+}
+
+/**
+ * The Kotlin Multiplatform plan: the Android app's steps (android-native, in the Android app module), then the bridge
+ * in the shared module, then the iOS app's steps (ios-native with a Swift package) and the Swift side of the bridge.
+ */
+export function kotlinMultiplatformSteps(input: SetupArgs & { platforms: MobilePlatform[]; origin: string; appKey: string; urlScheme?: string; mavenUrl: string; androidSdkVersion?: string; iosSdkVersion?: string; spmTag?: string; podspecUrl: string }): SetupStep[] {
+  const android = input.platforms.includes("android") && !!input.androidSdkVersion;
+  const ios = input.platforms.includes("ios") && !!input.iosSdkVersion;
+  const shared = (input.sharedModule ?? "shared").replace(/^:/, "");
+  const sharedPath = shared.replace(/:/g, "/");
+  const androidModule = (input.androidModule ?? "androidApp").replace(/^:/, "");
+  const oneModule = androidModule === shared;
+  const navigation = input.router === "androidx-navigation";
+  const ktor = !!input.usesKtor;
+  const framework = input.iosFramework ?? "Shared";
+  const sharedBuild = `${sharedPath}/build.gradle.kts`;
+  const pkgDir = "<package path>";
+  const steps: SetupStep[] = [];
+
+  // Android app: the android-native plan in the Android app module (screens and Ktor come from the shared steps).
+  let androidTail: SetupStep[] = [];
+  if (android) {
+    const androidSteps = androidNativeSteps({ ...input, framework: "android-native", androidModule, router: "none", usesOkHttp: input.usesOkHttp, sdkVersion: input.androidSdkVersion!, androidSourceSet: oneModule ? "androidMain" : "main" });
+    const tailAt = androidSteps.findIndex((step) => step.action === "check");
+    const labelled = androidSteps.map((step) => ({ ...step, title: `Android: ${step.title}` }));
+    androidTail = labelled.slice(tailAt);
+    steps.push(...labelled.slice(0, tailAt));
+  }
+
+  // Shared module: the Android SDK where shared Android code calls it, and the bridge.
+  const dep = (artifact: string) => `implementation("${ANDROID_SDK_GROUP}:${artifact}:${input.androidSdkVersion}")`;
+  const sharedDeps = android ? [
+    ...(!oneModule && (navigation || ktor) ? [dep(ANDROID_SDK_ARTIFACT)] : []),
+    ...(navigation ? [dep("hallwaytest-navigation")] : []),
+  ] : [];
+  if (sharedDeps.length) {
+    steps.push({
+      action: "edit",
+      title: "Add the SDK to the shared module's Android code",
+      file: sharedBuild,
+      changes: [{ where: "kotlin { sourceSets { androidMain.dependencies { … } } } (create androidMain.dependencies { } if missing)", code: sharedDeps.join("\n") }],
+      keep: "The other source sets and dependencies. commonMain and iosMain get nothing from Hallway Test. If the project keeps every dependency in gradle/libs.versions.toml, add hallwaytest there and reference it.",
+      note: navigation
+        ? "Compose Multiplatform's Navigation Compose is androidx.navigation on Android, so the Android SDK follows the NavController with hallwaytest-navigation."
+        : "The shared module's Android code adds the SDK's interceptor to Ktor's OkHttp engine.",
+    });
+  }
+
+  const bridgeLines = [
+    "/**",
+    " * Hallway Test screen names from shared code. On iOS the Compose UI is one UIViewController, so the iOS app sets",
+    " * tracker to HallwayTest.trackScreen and every screen of the shared navigation is passed to it.",
+    " */",
+    "object HallwayTestScreens {",
+    "  var tracker: ((name: String, params: Map<String, String>) -> Unit)? = null",
+    "",
+    "  fun track(name: String, params: Map<String, String> = emptyMap()) {",
+    "    tracker?.invoke(name, params)",
+    "  }",
+    "}",
+    ...(navigation ? ["", "/** Names each destination of nav as a screen in Hallway Test recordings. */", "@Composable", "expect fun TrackScreens(nav: NavHostController)"] : []),
+    ...(ktor ? ["", "/** Ktor engine whose requests Hallway Test records: OkHttp with the SDK's interceptor on Android, Darwin on iOS. */", "expect fun hallwayTestHttpEngine(): HttpClientEngine"] : []),
+  ];
+  const imports = (...names: string[]) => names.map((n) => `import ${n}`).join("\n");
+  steps.push({
+    action: "edit",
+    title: "Add the screen bridge to the shared code",
+    file: `${sharedPath}/src/commonMain/kotlin/${pkgDir}/HallwayTestScreens.kt`,
+    ifMissing: [
+      "package <the shared module's package>",
+      "",
+      ...(navigation || ktor ? [imports(...(navigation ? ["androidx.compose.runtime.Composable", "androidx.navigation.NavHostController"] : []), ...(ktor ? ["io.ktor.client.engine.HttpClientEngine"] : [])), ""] : []),
+      ...bridgeLines,
+      "",
+    ].join("\n"),
+    note: "Use the package of the shared module's other commonMain code and the matching folder. It has no Hallway Test dependency: the platform apps plug the SDK in.",
+  });
+
+  if (navigation || ktor) {
+    const androidActual = android ? [
+      "package <the shared module's package>",
+      "",
+      imports(...[
+        "ai.hallwaytest.android.HallwayTest",
+        ...(navigation ? ["ai.hallwaytest.android.navigation.trackNavigation", "androidx.compose.runtime.Composable", "androidx.compose.runtime.LaunchedEffect", "androidx.navigation.NavHostController"] : []),
+        ...(ktor ? ["io.ktor.client.engine.HttpClientEngine", "io.ktor.client.engine.okhttp.OkHttp"] : []),
+      ]),
+      ...(navigation ? ["", "@Composable", "actual fun TrackScreens(nav: NavHostController) {", "  LaunchedEffect(nav) { HallwayTest.trackNavigation(nav) }", "}"] : []),
+      ...(ktor ? ["", "actual fun hallwayTestHttpEngine(): HttpClientEngine = OkHttp.create {", "  addInterceptor(HallwayTest.okHttpInterceptor())", "}"] : []),
+      "",
+    ] : [
+      "package <the shared module's package>",
+      "",
+      imports(...(navigation ? ["androidx.compose.runtime.Composable", "androidx.navigation.NavHostController"] : []), ...(ktor ? ["io.ktor.client.engine.HttpClientEngine", "io.ktor.client.engine.okhttp.OkHttp"] : [])),
+      ...(navigation ? ["", "@Composable", "actual fun TrackScreens(nav: NavHostController) {}"] : []),
+      ...(ktor ? ["", "actual fun hallwayTestHttpEngine(): HttpClientEngine = OkHttp.create()"] : []),
+      "",
+    ];
+    steps.push({
+      action: "edit",
+      title: "Android side of the bridge",
+      file: `${sharedPath}/src/androidMain/kotlin/${pkgDir}/HallwayTestScreens.android.kt`,
+      ifMissing: androidActual.join("\n"),
+      note: [
+        ktor ? "androidMain needs io.ktor:ktor-client-okhttp (same version as ktor-client-core) in androidMain.dependencies; add it if it is missing." : "",
+        navigation && android ? "Each destination is recorded as a screen with its route and arguments." : "",
+      ].filter(Boolean).join(" ") || undefined,
+    });
+    const iosActual = [
+      "package <the shared module's package>",
+      "",
+      imports(...(navigation ? ["androidx.compose.runtime.Composable", "androidx.compose.runtime.LaunchedEffect", "androidx.navigation.NavHostController"] : []), ...(ktor ? ["io.ktor.client.engine.HttpClientEngine", "io.ktor.client.engine.darwin.Darwin"] : [])),
+      ...(navigation ? [
+        "",
+        "@Composable",
+        "actual fun TrackScreens(nav: NavHostController) {",
+        "  LaunchedEffect(nav) {",
+        "    nav.currentBackStackEntryFlow.collect { entry ->",
+        "      val route = entry.destination.route ?: return@collect",
+        "      val params = entry.destination.arguments.keys",
+        "        .mapNotNull { key -> entry.savedStateHandle.get<Any>(key)?.let { key to it.toString() } }",
+        "        .toMap()",
+        "      HallwayTestScreens.track(route, params)",
+        "    }",
+        "  }",
+        "}",
+      ] : []),
+      ...(ktor ? ["", "/** NSURLSession underneath, which HallwayTestKit records. */", "actual fun hallwayTestHttpEngine(): HttpClientEngine = Darwin.create()"] : []),
+      "",
+    ];
+    steps.push({
+      action: "edit",
+      title: "iOS side of the bridge",
+      file: `${sharedPath}/src/iosMain/kotlin/${pkgDir}/HallwayTestScreens.ios.kt`,
+      ifMissing: iosActual.join("\n"),
+      note: [
+        ktor ? "iosMain needs io.ktor:ktor-client-darwin in iosMain.dependencies; add it if it is missing." : "",
+        "If the project has other Kotlin targets (jvm, js, wasmJs), give each the same actuals: TrackScreens can do nothing there, and the engine is the one that target already uses.",
+      ].filter(Boolean).join(" "),
+    });
+  }
+
+  if (navigation) {
+    steps.push({
+      action: "edit",
+      title: "Name screens from the shared navigation",
+      file: "the shared composable that creates the NavController (rememberNavController(), usually App.kt in commonMain)",
+      changes: [{ where: "right after val navController = rememberNavController()", code: "TrackScreens(navController)" }],
+      keep: "The NavHost and its routes.",
+      note: "Screens are named by route (with type-safe routes, the route class's name) and their arguments.",
+    });
+  } else {
+    steps.push({
+      action: "edit",
+      title: "Name the main screens",
+      file: "the shared code that switches screens (the navigation library's screen change callback, or each screen's composable)",
+      changes: [{ where: "when a screen is shown (for a composable: LaunchedEffect(Unit) { … } at its top)", code: "HallwayTestScreens.track(\"Checkout\")" }],
+      note: "Optional but recommended: recordings then show the screens of the shared UI by name on both platforms.",
+    });
+    if (android) {
+      steps.push({
+        action: "edit",
+        title: "Android: pass screen names to the SDK",
+        file: input.entryFile ?? "the Application class that calls HallwayTest.configure",
+        changes: [{ where: "onCreate(), right after HallwayTest.configure(…)", code: "HallwayTestScreens.tracker = { name, params -> HallwayTest.trackScreen(name, params) }" }],
+        keep: "The configure call.",
+      });
+    }
+  }
+
+  if (ktor) {
+    steps.push({
+      action: "edit",
+      title: "Record Ktor requests",
+      file: "where the shared code creates its HttpClient",
+      changes: [{ where: "HttpClient { … } (or HttpClient(SomeEngine) { … }): pass the engine first, keep the configuration block", code: "HttpClient(hallwayTestHttpEngine()) {\n  // the client's existing configuration\n}" }],
+      keep: "The client's plugins and settings. If the app already picks an engine per platform with its own expect/actual, use that instead: add .addInterceptor(HallwayTest.okHttpInterceptor()) in its Android OkHttp engine block (engine { addInterceptor(…) }) and change nothing on iOS.",
+      note: "Requests are recorded with redacted secrets (authorization and cookie headers).",
+    });
+  }
+
+  if (android) steps.push(...androidTail);
+
+  if (ios) {
+    const iosSteps = iosNativeSteps({
+      ...input,
+      framework: "ios-native",
+      iosTarget: input.iosTarget ?? "iosApp",
+      uiFramework: "swiftui",
+      entryFile: input.iosEntryFile,
+      iosInstall: "spm",
+      sdkVersion: input.iosSdkVersion!,
+      spmTag: input.spmTag,
+    }).filter((step) => step.title !== "Name the main SwiftUI screens");
+    const startAt = iosSteps.findIndex((step) => step.title === "Start the SDK");
+    iosSteps.splice(startAt + 1, 0, {
+      action: "edit",
+      title: "Pass screens of the shared UI to the iOS SDK",
+      file: input.iosEntryFile ?? "the file with the @main App struct (often iosApp/iosApp/iOSApp.swift)",
+      changes: [
+        { where: "imports at the top (unless the file already imports it)", code: `import ${framework}` },
+        { where: "the App struct's init(), right after HallwayTest.configure(…)", code: "HallwayTestScreens.shared.tracker = { name, params in\n  HallwayTest.trackScreen(name, params: params)\n}" },
+      ],
+      keep: "The configure call and the rest of init().",
+      note: `${framework} is the shared module's iOS framework (binaries.framework { baseName }). Kotlin's object HallwayTestScreens is HallwayTestScreens.shared in Swift.`,
+    });
+    steps.push(...iosSteps.map((step) => ({ ...step, title: `iOS: ${step.title}` })));
+  }
+  return steps;
 }
 
 /** The plan itself, separate from the key lookup so it can be tested on its own. */
@@ -826,13 +1105,17 @@ export function iosNativeSteps(input: SetupArgs & { origin: string; appKey: stri
 }
 
 /** The plan for a native Android app (Kotlin or Java, Compose or Views): Maven repository, configure, links, screens. */
-export function androidNativeSteps(input: SetupArgs & { origin: string; appKey: string; urlScheme?: string; mavenUrl: string; sdkVersion: string }): SetupStep[] {
+export function androidNativeSteps(input: SetupArgs & { origin: string; appKey: string; urlScheme?: string; mavenUrl: string; sdkVersion: string; androidSourceSet?: "main" | "androidMain" }): SetupStep[] {
   const { origin, appKey, mavenUrl, sdkVersion } = input;
   const kts = (input.gradleDsl ?? "kotlin") === "kotlin";
   const module = (input.androidModule ?? "app").replace(/^:/, "");
   const modulePath = module.replace(/:/g, "/");
   const buildFile = `${modulePath}/build.gradle${kts ? ".kts" : ""}`;
-  const manifest = `${modulePath}/src/main/AndroidManifest.xml`;
+  // A Kotlin Multiplatform module that also builds the app (androidTarget() + com.android.application) keeps its
+  // Android code, manifest and dependencies in the androidMain source set.
+  const kmpModule = input.androidSourceSet === "androidMain";
+  const sourceSet = kmpModule ? "androidMain" : "main";
+  const manifest = `${modulePath}/src/${sourceSet}/AndroidManifest.xml`;
   const scheme = input.urlScheme;
   const navigation = input.router === "androidx-navigation";
   const inRelease = releaseByDefault(sdkVersion);
@@ -855,7 +1138,7 @@ export function androidNativeSteps(input: SetupArgs & { origin: string; appKey: 
     title: "Add the SDK",
     file: buildFile,
     changes: [
-      { where: "the dependencies { … } block", code: dep(ANDROID_SDK_ARTIFACT) },
+      { where: kmpModule ? "kotlin { sourceSets { androidMain.dependencies { … } } }" : "the dependencies { … } block", code: dep(ANDROID_SDK_ARTIFACT) },
       ...(navigation ? [{ where: "the same block: screen names from androidx.navigation", code: dep("hallwaytest-navigation") }] : []),
     ],
     keep: "Every other dependency. Do not add a version catalog entry unless the project already puts every dependency in gradle/libs.versions.toml; then add hallwaytest there and reference it.",
@@ -880,13 +1163,15 @@ export function androidNativeSteps(input: SetupArgs & { origin: string; appKey: 
       note: "The floating ● Rec button then appears on every Activity by itself (Compose and Views).",
     });
   } else {
-    const appFile = `${modulePath}/src/main/java/<package path>/HallwayTestApp.kt`;
+    const appFile = `${modulePath}/src/${kmpModule ? "androidMain/kotlin" : "main/java"}/<package path>/HallwayTestApp.kt`;
     steps.push({
       action: "edit",
       title: "Add an Application class that starts the SDK",
       file: appFile,
       ifMissing: `package <the app's package>\n\nimport android.app.Application\n${imports}\n\nclass HallwayTestApp : Application() {\n  override fun onCreate() {\n    super.onCreate()\n    ${configure.replace(/\n/g, "\n    ")}\n  }\n}\n`,
-      note: "Use the app's namespace (namespace in the module's build file) as the package, and put the file in the folder that matches it (src/main/kotlin or src/main/java, whichever the module uses).",
+      note: kmpModule
+        ? "Use the app's namespace (android { namespace } in the module's build file) as the package, and put the file in the matching folder under src/androidMain/kotlin."
+        : "Use the app's namespace (namespace in the module's build file) as the package, and put the file in the folder that matches it (src/main/kotlin or src/main/java, whichever the module uses).",
     });
     steps.push({
       action: "edit",
@@ -1133,12 +1418,12 @@ function builtAppCheck(t: Tester): SetupStep {
 }
 
 /** The plan as text: what clients that only read content get, and what a human can follow. */
-function renderPlan(plan: { app: { appKey: string; name: string; created: boolean }; endpoint: string; sdk: { version: string; url: string }; recordings: { count: number }; instructions: string; requirements: string[]; steps: SetupStep[]; afterFirstRecording: string[] }, codeLang = "tsx"): string {
+function renderPlan(plan: { app: { appKey: string; name: string; created: boolean }; endpoint: string; sdk: { version: string; url: string }; iosSdk?: { version: string }; recordings: { count: number }; instructions: string; requirements: string[]; steps: SetupStep[]; afterFirstRecording: string[] }, codeLang = "tsx"): string {
   const fence = (code: string, lang: string) => `\`\`\`${lang}\n${code}\n\`\`\``;
   const lang = (file = "") => (/\.json\b/.test(file) ? "json" : /\.(plist|xml)\b/.test(file) ? "xml" : /\.kts\b|\.kt\b/.test(file) ? "kotlin" : /\.gradle\b/.test(file) ? "groovy" : /Fastfile|Podfile/.test(file) ? "ruby" : /\.swift\b/.test(file) ? "swift" : /\.ya?ml\b/.test(file) ? "yaml" : codeLang);
   const label = { run: "run", edit: "edit", check: "check", ask_user: "ask the user first" };
   const lines = [
-    `# Hallway Test SDK ${plan.sdk.version} for ${plan.app.name}`,
+    `# Hallway Test SDK ${plan.iosSdk ? `${plan.sdk.version} (Android) and ${plan.iosSdk.version} (iOS)` : plan.sdk.version} for ${plan.app.name}`,
     `App key ${plan.app.appKey}${plan.app.created ? " (created now)" : ""}, endpoint ${plan.endpoint}, recordings so far: ${plan.recordings.count}.`,
     plan.instructions,
     "## Requirements",

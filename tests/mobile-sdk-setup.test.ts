@@ -652,4 +652,124 @@ describe("setup_mobile_sdk", () => {
       expect(mavenFileOf("ai/hallwaytest/hallwaytest-android/0.4.0/hallwaytest-android-0.4.0.module")).toMatchObject({ artifact: "hallwaytest-android", version: "0.4.0", contentType: "application/json" });
     });
   });
+  describe("kotlin-multiplatform", () => {
+    const androidFiles = (v: string) => [`sdk/maven/ai/hallwaytest/hallwaytest-android/${v}/hallwaytest-android-${v}.aar`, `sdk/maven/ai/hallwaytest/hallwaytest-android/${v}/hallwaytest-android-${v}.pom`];
+    const KMP = [...androidFiles("0.5.0"), "sdk/HallwayTestKit-0.5.1.podspec", "sdk/HallwayTestKit-0.5.1.xcframework.zip"];
+    const ARGS = {
+      framework: "kotlin-multiplatform", appName: "Museum", urlScheme: "museum", router: "androidx-navigation", usesKtor: true,
+      mainActivityFile: "androidApp/src/main/kotlin/com/acme/museum/MainActivity.kt", iosEntryFile: "iosApp/iosApp/iOSApp.swift", infoPlist: "iosApp/iosApp/Info.plist",
+    };
+
+    test("Compose Multiplatform with Navigation and Ktor: Android app, shared bridge, iOS app with the Swift package", async () => {
+      const call = await tool({ sdk: KMP });
+      const result = await call(ARGS);
+
+      expect(result.isError).toBe(false);
+      const { plan } = result;
+      const full = plan as Plan & { iosSdk?: { version: string; url: string } };
+      expect(full.sdk).toMatchObject({ package: "ai.hallwaytest:hallwaytest-android", version: "0.5.0", url: `${ORIGIN}/sdk/maven` });
+      expect(full.iosSdk).toMatchObject({ package: "HallwayTestKit", version: "0.5.1", url: IOS_SPM_REPO });
+      // One app key for both apps.
+      expect(sqlite.prepare("SELECT platform, url_scheme FROM mobile_apps WHERE app_key = ?").get(plan.app.appKey)).toEqual({ platform: null, url_scheme: "museum" });
+      expect(plan.steps.map((s) => s.title)).toEqual([
+        "Android: Add Hallway Test's Maven repository",
+        "Android: Add the SDK",
+        "Android: Add an Application class that starts the SDK",
+        "Android: Register the Application class",
+        "Android: Let Hallway Test links open the app",
+        "Android: Pass links that arrive while the app runs",
+        "Add the SDK to the shared module's Android code",
+        "Add the screen bridge to the shared code",
+        "Android side of the bridge",
+        "iOS side of the bridge",
+        "Name screens from the shared navigation",
+        "Record Ktor requests",
+        "Android: Check the setup",
+        "Android: Run on a device or emulator",
+        "iOS: Add the Swift package in Xcode",
+        "iOS: Add the microphone text and the URL scheme to Info.plist",
+        "iOS: Start the SDK",
+        "iOS: Pass screens of the shared UI to the iOS SDK",
+        "iOS: Check the setup",
+        "iOS: Run on an iPhone",
+      ]);
+      // The Android app module of the wizard's template.
+      expect(step(plan, "Android: Add the SDK")!.file).toBe("androidApp/build.gradle.kts");
+      expect(step(plan, "Android: Register the Application class")!.file).toBe("androidApp/src/main/AndroidManifest.xml");
+      expect(checks(plan, "Android: Check the setup")).toContain("./gradlew :androidApp:assembleDebug");
+      const sharedDeps = step(plan, "Add the SDK to the shared module's Android code")!;
+      expect(sharedDeps.file).toBe("shared/build.gradle.kts");
+      expect(code(sharedDeps)).toBe('implementation("ai.hallwaytest:hallwaytest-android:0.5.0")\nimplementation("ai.hallwaytest:hallwaytest-navigation:0.5.0")');
+      const bridge = step(plan, "Add the screen bridge to the shared code")!;
+      expect(bridge.file).toMatch(/^shared\/src\/commonMain\/kotlin\//);
+      expect(bridge.ifMissing).toContain("object HallwayTestScreens");
+      expect(bridge.ifMissing).toContain("expect fun TrackScreens(nav: NavHostController)");
+      expect(bridge.ifMissing).toContain("expect fun hallwayTestHttpEngine(): HttpClientEngine");
+      // commonMain has no Hallway Test dependency.
+      expect(bridge.ifMissing).not.toContain("ai.hallwaytest");
+      const androidActual = step(plan, "Android side of the bridge")!.ifMissing!;
+      expect(androidActual).toContain("HallwayTest.trackNavigation(nav)");
+      expect(androidActual).toContain("OkHttp.create {\n  addInterceptor(HallwayTest.okHttpInterceptor())\n}");
+      const iosActual = step(plan, "iOS side of the bridge")!.ifMissing!;
+      expect(iosActual).toContain("nav.currentBackStackEntryFlow.collect");
+      expect(iosActual).toContain("HallwayTestScreens.track(route, params)");
+      expect(iosActual).toContain("Darwin.create()");
+      expect(code(step(plan, "Name screens from the shared navigation"))).toBe("TrackScreens(navController)");
+      expect(code(step(plan, "Record Ktor requests"))).toContain("HttpClient(hallwayTestHttpEngine())");
+      // iOS: the Swift package at the production tag, configure, and the tracker.
+      expect(step(plan, "iOS: Add the Swift package in Xcode")!.note).toContain("Exact Version 0.5.1");
+      expect(step(plan, "iOS: Add the Swift package in Xcode")!.note).toContain("iosApp target");
+      expect(code(step(plan, "iOS: Start the SDK"))).toContain(`appKey: "${plan.app.appKey}"`);
+      const tracker = step(plan, "iOS: Pass screens of the shared UI to the iOS SDK")!;
+      expect(tracker.file).toBe("iosApp/iosApp/iOSApp.swift");
+      expect(code(tracker)).toContain("import Shared");
+      expect(code(tracker)).toContain("HallwayTestScreens.shared.tracker = { name, params in");
+      expect(checks(plan, "iOS: Check the setup")).toContain("-project iosApp.xcodeproj");
+      expect(plan.steps.some((s) => s.title.includes("SwiftUI screens"))).toBe(false);
+      expect(result.text).toContain("```kotlin");
+      expect(result.text).toContain("# Hallway Test SDK 0.5.0 (Android) and 0.5.1 (iOS) for Museum");
+    });
+
+    test("one module for the Android app (composeApp), no navigation library, no Ktor, stage", async () => {
+      const call = await tool({ sdk: KMP, origin: "https://ux-audit-mcp-stage.sage-stone.workers.dev" });
+      const { plan, isError } = await call({
+        framework: "kotlin-multiplatform", appName: "Notes", sharedModule: "composeApp", androidModule: "composeApp", iosFramework: "ComposeApp",
+        entryFile: "composeApp/src/androidMain/kotlin/com/acme/notes/NotesApp.kt",
+      });
+
+      expect(isError).toBe(false);
+      const full = plan as Plan & { iosSdk?: { version: string } };
+      expect(full.iosSdk!.version).toBe("0.5.1-stage");
+      const deps = step(plan, "Android: Add the SDK")!;
+      expect(deps.file).toBe("composeApp/build.gradle.kts");
+      expect(deps.changes![0].where).toContain("androidMain.dependencies");
+      // Nothing in the shared module calls the SDK on Android: no second dependency step, no actuals.
+      expect(step(plan, "Add the SDK to the shared module's Android code")).toBeUndefined();
+      expect(step(plan, "Android side of the bridge")).toBeUndefined();
+      expect(step(plan, "Record Ktor requests")).toBeUndefined();
+      expect(step(plan, "Add the screen bridge to the shared code")!.file).toMatch(/^composeApp\/src\/commonMain\//);
+      expect(code(step(plan, "Name the main screens"))).toContain('HallwayTestScreens.track("Checkout")');
+      const androidTracker = step(plan, "Android: pass screen names to the SDK")!;
+      expect(androidTracker.file).toBe("composeApp/src/androidMain/kotlin/com/acme/notes/NotesApp.kt");
+      expect(code(androidTracker)).toContain("HallwayTest.trackScreen(name, params)");
+      expect(code(step(plan, "iOS: Pass screens of the shared UI to the iOS SDK"))).toContain("import ComposeApp");
+      expect(checks(plan, "Android: Check the setup")).toContain("./gradlew :composeApp:assembleDebug");
+    });
+
+    test("only the iOS app, and a missing SDK fails before creating a key", async () => {
+      const iosOnly = await (await tool({ sdk: KMP }))({ ...ARGS, platforms: ["ios"] });
+      expect(iosOnly.isError).toBe(false);
+      expect(iosOnly.plan.sdk).toMatchObject({ package: "HallwayTestKit", version: "0.5.1" });
+      expect(iosOnly.plan.steps.some((s) => s.title.startsWith("Android:"))).toBe(false);
+      // The Kotlin targets still need actuals for Android: they do without the SDK there.
+      const androidActual = step(iosOnly.plan, "Android side of the bridge")!.ifMissing!;
+      expect(androidActual).not.toContain("ai.hallwaytest");
+      expect(androidActual).toContain("actual fun hallwayTestHttpEngine(): HttpClientEngine = OkHttp.create()");
+
+      const missing = await (await tool({ sdk: androidFiles("0.5.0") }))({ ...ARGS, appName: "Missing" });
+      expect(missing.isError).toBe(true);
+      expect(missing.text).toContain("iOS SDK is not available");
+      expect(sqlite.prepare("SELECT COUNT(*) AS n FROM mobile_apps WHERE name = 'Missing'").get()).toEqual({ n: 0 });
+    });
+  });
 });
